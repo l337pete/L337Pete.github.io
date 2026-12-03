@@ -488,9 +488,9 @@ var WIKIMG={"Yormandi Tongue": "data:image/webp;base64,UklGRvI1AABXRUJQVlA4IOY1A
   function initials(s){return s.replace(/\(.*?\)/g,'').split(/\s+/).filter(Boolean).slice(0,3).map(function(w){return w.charAt(0).toUpperCase();}).join('');}
   ['wik','wik2'].forEach(function(id){
   var root=document.getElementById(id);
+    var grid=document.createElement('div');grid.className='grid-items';root.appendChild(grid);
   WIK.forEach(function(g){
-    var h=document.createElement('h2');h.textContent=g[0];h.style.margin='28px 0 10px';root.appendChild(h);
-    var grid=document.createElement('div');grid.className='grid-items';
+
     g[2].forEach(function(it){
       var b=document.createElement('button');b.type='button';b.className='item';
       var t=document.createElement('div');t.className='thumb';
@@ -500,7 +500,6 @@ var WIKIMG={"Yormandi Tongue": "data:image/webp;base64,UklGRvI1AABXRUJQVlA4IOY1A
       var p=document.createElement('div');p.className='pr';p.textContent=it[1].toLocaleString('en-US')+' AKP';
       b.appendChild(t);b.appendChild(n);if(id==='wik'){p.textContent='$'+(it[1]*2000).toLocaleString('en-US')+' aUEC';}b.appendChild(p);grid.appendChild(b);
     });
-    root.appendChild(grid);
   });
   });
 })();
