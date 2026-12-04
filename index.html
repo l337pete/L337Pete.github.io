@@ -257,7 +257,7 @@ body[data-page="home"]::before{display:none}
 #brand img{display:block;width:32px;height:32px}
 #brand span{font-family:"Rostex","Michroma","Orbitron","Eurostile","Arial Black",sans-serif;font-weight:400;text-transform:uppercase;letter-spacing:.05em;font-size:.95rem;white-space:nowrap;background:linear-gradient(90deg,#ffc933 0%,#ffc933 50%,#fffbe8 100%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;-webkit-text-stroke:1px #000;paint-order:stroke fill;filter:drop-shadow(0 2px 6px rgba(0,0,0,.55))}
 #signin{margin-right:calc(16px + var(--brandw,40px) + 12px)}
-@media (max-width:1239px){#brand span{display:none}}
+@media (min-width:961px) and (max-width:1239px){#brand span{display:none}}
 @media (max-width:960px){.navin{padding-left:52px}}
 #brand{left:16px;right:auto}
 #signin{margin-right:16px}
@@ -270,6 +270,9 @@ body[data-page="home"]::before{display:none}
 body:not(.signed) #nav{display:none}
 body.inl #v-home h1{margin-top:0}
 #signin{border-radius:0;background:linear-gradient(90deg,#bcc2cb 0%,#cfd4db 75%,#e8f6ff 100%);color:#0b1626;box-shadow:none;padding:10px 32px;clip-path:polygon(16% 0,100% 0,84% 100%,0 100%)}
+#signin{font-size:.75rem;padding:8px 24px;margin-top:calc(22px + env(safe-area-inset-top,0px))}
+#signin{background:linear-gradient(90deg,#c4c9d1 0%,#8fc6f0 50%,#2f9bff 100%)}
+@media (max-width:960px){#nav{top:calc(62px + env(safe-area-inset-top,0px))}.navin{flex-wrap:nowrap;justify-content:space-between;gap:0;min-height:44px;padding:4px 6px}#nav a{padding:8px 5px;font-size:.72rem;white-space:nowrap}}
 </style>
 </head>
 <body>
@@ -451,7 +454,7 @@ function applyAuth(){
   document.body.classList.toggle('signed',signed);
   var bms=document.getElementById('bm-shop');if(bms)bms.setAttribute('href',signed?'#akp-wikelo':'#shop-wikelo');
 }
-function navPad(){var pg=document.body.getAttribute('data-page')||'',ex=(pg.indexOf('shop')===0||pg.indexOf('akp')===0)?68:0,nv=document.getElementById('nav'),nvh=nv.offsetHeight||58;document.body.style.setProperty('--navh',nvh+'px');var br0=document.getElementById('brand');if(br0)document.body.style.setProperty('--brandw',br0.offsetWidth+'px');var inl=(pg==='home'&&!document.body.classList.contains('signed')&&window.innerWidth>960);document.body.classList.toggle('inl',inl);document.querySelector('main').style.paddingTop=(inl?6:(nvh+24+ex))+'px';lyUpd();}
+function navPad(){var pg=document.body.getAttribute('data-page')||'',ex=(pg.indexOf('shop')===0||pg.indexOf('akp')===0)?68:0,nv=document.getElementById('nav'),nvh=nv.offsetHeight||58,off=(window.innerWidth<=960?52:0);document.body.style.setProperty('--navh',(nvh+off)+'px');var br0=document.getElementById('brand');if(br0)document.body.style.setProperty('--brandw',br0.offsetWidth+'px');var inl=(pg==='home'&&!document.body.classList.contains('signed')&&window.innerWidth>960);document.body.classList.toggle('inl',inl);document.querySelector('main').style.paddingTop=(inl?6:(nvh+off+24+ex))+'px';lyUpd();}
 function route(keep){
   applyAuth();
   var p=(location.hash||'#home').slice(1);
@@ -597,7 +600,7 @@ var WIKIMG={"Yormandi Tongue": "data:image/webp;base64,UklGRvI1AABXRUJQVlA4IOY1A
 var lyTick=false;
 function lyUpd(){
   lyTick=false;
-  var nav=document.getElementById('nav'),base=(nav&&nav.offsetHeight||58)+18;
+  var nav=document.getElementById('nav'),base=(nav&&nav.offsetHeight||58)+18+(window.innerWidth<=960?52:0);
   var vm=Math.min(window.innerWidth,window.innerHeight),size=Math.min(1.38*vm,1350);
   var calm=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var shift=calm?0:Math.min(window.scrollY*0.15,size*0.6);
