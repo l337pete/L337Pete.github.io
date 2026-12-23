@@ -320,6 +320,14 @@ const api = {
   createPost: d => rpc(d.code, 'create_post', {
     p_type: d.type, p_catalog_id: d.catalog_id, p_description: d.description,
     p_price: String(d.price || ''), p_price_auec: String(d.price_auec || ''),
+    // Patch 18: only sent when filled, so publishing still works if the patch is not installed yet.
+    ...(String(d.title || '').trim() ? { p_title: String(d.title).trim() } : {}),
+    ...(d.image_url ? { p_image_url: d.image_url } : {}),
+  }),
+  // Patch 18: change the title, description, prices and image of a service listing.
+  editPost: d => rpc(d.code, 'edit_service_post', {
+    p_post_id: d.id, p_title: String(d.title || '').trim(), p_description: String(d.description || '').trim(),
+    p_price: String(d.price || ''), p_price_auec: String(d.price_auec || ''), p_image_url: d.image_url || '',
   }),
   deactivatePost: (marker, type, id) => rpc(marker, 'deactivate_post', { p_type: type, p_post_id: id }),
 
@@ -361,14 +369,35 @@ const api = {
 
   // Missions
   // Restock missions live in the AzKz Vault now (patch_09_restock_in_vault.sql): this list leaves them out.
-  getMissions: async marker => ((await rpc(marker, 'missions_list')) || []).filter(m => m.kind !== 'restock'),
+  // The category of each mission (Gather / Crafting, patch 24) is asked at the same time as the list.
+  getMissions: async marker => {
+    const [list, cats] = await Promise.all([rpc(marker, 'missions_list'), fetchMissionCats(marker)]);
+    return withMissionCats((list || []).filter(m => m.kind !== 'restock'), cats);
+  },
+  saveMissionCategory: (marker, missionId, category) =>
+    rpc(marker, 'save_mission_category', { p_mission_id: missionId, p_category: category }),
   setMissionMark: (marker, id, favorite, inProgress) =>
     rpc(marker, 'set_mission_mark', { p_mission_id: id, p_favorite: favorite, p_in_progress: inProgress }),
+  // The mission a member keeps in the big panel of My Account (patch_25_home_pin.sql). Text id, null = none.
+  getHomePin: marker => rpcDirect(marker, 'home_pin_get'),
+  setHomePin: (marker, id) => rpcDirect(marker, 'home_pin_set', { p_mission_id: id == null ? null : String(id) }),
   getAdminMissions: marker => rpc(marker, 'admin_missions'),
   saveMission: d => rpc(d.code, 'save_mission', saveArgs(d)),
+  // Patch 20: what deleting a mission would remove (read only), and the delete itself (admins).
+  missionDeleteImpact: (marker, id) => rpc(marker, 'mission_delete_impact', { p_mission_id: id }),
+  deleteMission: (marker, id, version) => rpc(marker, 'delete_mission', { p_mission_id: id, p_version: version || null }),
   // Patch 06: type, reward and options of a mission (admin)
   saveMissionSettings: (marker, missionId, settings) =>
     rpc(marker, 'save_mission_settings', { p_mission_id: missionId, p_settings: settings }),
+  // Patches 22 and 23: limit of active missions, cooldown, rotation sets.
+  missionRules: marker => rpc(marker, 'mission_rules'),
+  saveMissionRules: (marker, max) => rpc(marker, 'save_mission_rules', { p_max_active: max }),
+  saveMissionRotation: (marker, d) => rpc(marker, 'save_mission_rotation',
+    { p_period_days: d.period, p_start: d.start, p_order: d.order }),
+  saveMissionCooldown: (marker, missionId, hours) =>
+    rpc(marker, 'save_mission_cooldown', { p_mission_id: missionId, p_hours: hours }),
+  saveMissionSet: (marker, missionId, set) =>
+    rpc(marker, 'save_mission_set', { p_mission_id: missionId, p_set: set || '' }),
 
   // Patch 06: Add to Vault with participants / for an individual mission. The new parameters are only sent
   // when they are used, so the call is the same as before for a normal order.
@@ -517,6 +546,138 @@ async function fillTable(containerId, load, cols, toRow, empty, cls) {
 
 // ----- Shop listings -----
 const LISTING_COLS = [{ label: 'Listing' }, { label: 'Type' }, { label: 'Price' }, { sr: 'Actions', cls: 'dt-end' }];
+// ----- Shop listings: edit a service (its own title, description, prices and image) -----
+// The images a listing can use: the ones uploaded in Admin > Images (kind "item").
+let listingImages = [];
+let listingImagesAt = 0;
+let listingImagesLoading = null;
+async function loadListingImages(force) {
+  const code = state.code;
+  if (!force && listingImages.length && Date.now() - listingImagesAt < 60000) return listingImages;
+  if (!listingImagesLoading) listingImagesLoading = rpc(code, 'item_image_list').finally(() => { listingImagesLoading = null; });
+  const list = await listingImagesLoading;
+  if (code !== state.code) return listingImages;
+  listingImages = Array.isArray(list) ? list : [];
+  listingImagesAt = Date.now();
+  return listingImages;
+}
+// A selector of uploaded images with a preview, and the upload box of Admin > Images (window.AzKzUploadBox).
+//   start: the custom image now (empty = the one of the service)   fallback: the image of the service
+//   always: show the preview also when the listing uses the image of the service (the editor does; the publish form no)
+//   lazy: do not ask for the images now; the owner calls refresh() when the picker is shown. The publish form is built
+//         when the page loads, before there is a session, so it must be lazy.
+// Returns { node, value, set(value, fallback), refresh() }; node dispatches "change" when the choice changes.
+function listingImagePicker({ start = '', fallback = '', always = false, lazy = false } = {}) {
+  let value = start || '';
+  let base = fallback || '';
+  const node = el('div', undefined, 'lip');
+  const pick = el('select');
+  pick.setAttribute('aria-label', 'Image of the listing');
+  pick.setAttribute('form', 'image-upload-none'); // never sent with a form
+  const preview = el('div', undefined, 'lip-preview');
+  const note = el('small', undefined, 'muted');
+  const draw = () => {
+    const known = listingImages.some(i => i.image_url === value);
+    pick.replaceChildren(new Option(base ? 'Same as the service' : 'No image (the service has none)', ''),
+      ...listingImages.map(i => new Option(i.label, i.image_url)));
+    if (value && !known) pick.append(new Option('Current image', value));
+    pick.value = value;
+    const shown = value || (always ? base : '');
+    const failed = () => preview.replaceChildren(el('p', 'The image could not be loaded', 'muted'));
+    const img = shown && image(shown, 'Image of the listing', 'lip-img', failed);
+    preview.hidden = !img;
+    preview.replaceChildren(...(img ? [img] : []));
+    note.textContent = value ? 'Own image. Choose "Same as the service" to go back to the service image.'
+      : (base ? 'Using the image of the service.' : 'The service has no image: choose one or upload it.');
+  };
+  pick.onchange = () => { value = pick.value; draw(); node.dispatchEvent(new Event('change')); };
+  node.append(pick, preview, note);
+  // The upload box (Admin > Images) is defined at the end of this file, so it does not exist yet when the publish form
+  // is built: it is created the first time the picker is shown and the box is there.
+  let uploadReady = false;
+  const ensureUpload = () => {
+    if (uploadReady || !window.AzKzUploadBox) return;
+    uploadReady = true;
+    const upload = window.AzKzUploadBox('item', async url => {
+      await loadListingImages(true).catch(() => null);
+      value = url;
+      draw();
+      node.dispatchEvent(new Event('change'));
+    });
+    // Folded: most of the time the image is chosen from the list, so the upload form does not take room.
+    const more = el('details', undefined, 'lip-up');
+    more.append(el('summary', 'Upload a new image'), upload.box);
+    node.append(more);
+  };
+  // Asks for the uploaded images (always fresh: an image uploaded a moment ago must be there) and draws them.
+  const refresh = () => {
+    ensureUpload();
+    return loadListingImages(true).then(draw, () => { note.textContent = 'Could not load the uploaded images.'; });
+  };
+  draw();
+  if (!lazy) refresh();
+  return {
+    node,
+    refresh,
+    get value() { return value; },
+    set(v, fb) { value = v || ''; if (fb !== undefined) base = fb || ''; draw(); },
+  };
+}
+// The editor of a listing: opens under its row, like "Change handle" in Members.
+function postEditor(x, close) {
+  const box = el('div', undefined, 'pe');
+  const fields = el('div', undefined, 'pe-fields');
+  const field = (label, input) => { const l = el('label', label + ' '); l.append(input); return l; };
+  const title = el('input');
+  Object.assign(title, { maxLength: 60, value: x.custom_title || '', placeholder: x.catalog_title || 'Title', autocomplete: 'off' });
+  const description = el('textarea');
+  Object.assign(description, { maxLength: 500, rows: 3, value: x.description || '' });
+  const akp = el('input');
+  Object.assign(akp, { type: 'number', min: 1, step: 1, value: x.price_points === null || x.price_points === undefined ? '' : x.price_points });
+  const auec = el('input');
+  Object.assign(auec, { type: 'number', min: 1, step: 1, value: x.price_auec === null || x.price_auec === undefined ? '' : x.price_auec });
+  const prices = el('div', undefined, 'pe-two');
+  prices.append(field('Price in AKP', akp), field('Price in aUEC', auec));
+  const hint = el('small', `Leave the title empty to use the service name (${x.catalog_title}). Fill one price or both; aUEC are paid in game.`, 'muted');
+  fields.append(field('Title', title), field('Description', description), prices, hint);
+  const picker = listingImagePicker({ start: x.custom_image || '', fallback: x.catalog_image || '', always: true });
+  const side = el('div', undefined, 'pe-side');
+  side.append(el('strong', 'Image'), picker.node);
+  box.append(fields, side);
+  const msg = el('p', '', 'muted pe-msg');
+  msg.setAttribute('role', 'status');
+  const save = el('button', 'Save changes', 'primary');
+  const cancel = el('button', 'Cancel');
+  const actions = el('div', undefined, 'pe-actions');
+  actions.append(msg, dtButtons(save, cancel));
+  cancel.onclick = close;
+  save.onclick = async () => {
+    const say = text => { msg.textContent = text; };
+    const text = description.value.trim();
+    const p1 = akp.value.trim();
+    const p2 = auec.value.trim();
+    if (!text) { say('Write a description.'); description.focus(); return; }
+    if (!p1 && !p2) { say('Enter an AKP price, an aUEC price or both.'); akp.focus(); return; }
+    for (const [value, input, name] of [[p1, akp, 'AKP'], [p2, auec, 'aUEC']]) {
+      if (value && !/^[1-9][0-9]{0,11}$/.test(value)) { say(`The ${name} price must be a whole number greater than 0, or empty.`); input.focus(); return; }
+    }
+    save.disabled = true;
+    say('Saving…');
+    const code = state.code;
+    try {
+      const result = await api.editPost({ code, id: x.id, title: title.value, description: text, price: p1, price_auec: p2, image_url: picker.value });
+      if (code !== state.code) return;
+      $('status').textContent = result && result.changed === false ? 'Listing: nothing had changed.' : 'Listing saved.';
+      render();
+    } catch (err) {
+      if (code !== state.code) return;
+      say(missingFn(err) ? 'Run patch_18_listing_edit.sql in Supabase first.' : 'Not saved: ' + err.message);
+      save.disabled = false;
+    }
+  };
+  box.append(actions);
+  return { box, focus: () => title.focus() };
+}
 function adminPostRow(x) {
   const view = el('button', 'View');
   view.onclick = () => openDetail(x);
@@ -535,16 +696,34 @@ function adminPostRow(x) {
       remove.disabled = false;
     }
   };
+  // Only services are edited, and only when patch 18 is installed (admin_posts then says the catalog name).
+  const canEdit = x.type === 'service' && x.catalog_title !== undefined;
+  const edit = canEdit ? el('button', 'Edit') : null;
   const who = el('div', undefined, 'dt-media');
   const thumb = image(x.image_url, '', 'dt-thumb');
   if (thumb) who.append(thumb);
   who.append(dtTwo(x.title, x.description || ''));
   const cost = price(x);
   cost.classList.add('dt-price');
-  return dtRow([dtCell(who, 'dt-main', x.description || x.title), dtCell(dtChip(x.type === 'item' ? 'Item' : 'Service')),
-    dtCell(cost), dtCell(dtButtons(view, remove), 'dt-end')]);
+  const row = dtRow([dtCell(who, 'dt-main', x.description || x.title), dtCell(dtChip(x.type === 'item' ? 'Item' : 'Service')),
+    dtCell(cost), dtCell(dtButtons(edit, view, remove), 'dt-end')]);
+  if (!canEdit) return row;
+  const sub = el('tr', undefined, 'dt-sub');
+  sub.hidden = true;
+  const td = el('td');
+  td.colSpan = LISTING_COLS.length;
+  sub.append(td);
+  let editor = null;
+  const close = () => { sub.hidden = true; edit.setAttribute('aria-expanded', 'false'); edit.focus(); };
+  edit.setAttribute('aria-expanded', 'false');
+  edit.onclick = () => {
+    if (!editor) { editor = postEditor(x, close); td.append(editor.box); } // built the first time it opens
+    sub.hidden = !sub.hidden;
+    edit.setAttribute('aria-expanded', String(!sub.hidden));
+    if (!sub.hidden) editor.focus();
+  };
+  return [row, sub];
 }
-
 // ----- Events -----
 const EVENT_COLS = [{ label: 'Date' }, { label: 'Event' }, { label: 'Visible to' }, { label: 'Status' }, { sr: 'Actions', cls: 'dt-end' }];
 function adminEventRow(x) {
@@ -736,11 +915,33 @@ function missionRewardShort(m) {
   if (!text) return '—';
   return !isIndividual(m) && m.reward_mode === 'proportional' ? text + ' pool' : text;
 }
+// ---------- Mission rules (patches 22 and 23) and "No deadline" ----------
+// A mission without a deadline ends on 31 Dec 2099: the server refuses 1 Jan 2100 or later.
+const NO_DEADLINE_ISO = '2099-12-31T23:59:00.000Z';
+const hasNoDeadline = m => !!(m && m.ends_at) && new Date(m.ends_at).getUTCFullYear() >= 2099;
+// What mission_rules() says: { max_active, active_count, rotation: { current, next, days_left, period_days, order, start } }.
+// null: patch 22 is not installed (the limit, cooldowns and sets are then not shown, and everything else works as before).
+let missionRulesInfo = null;
+const PATCH22 = 'Run patch_22_mission_cap_cooldown.sql in Supabase first.';
+const PATCH23 = 'Run patch_23_mission_sets.sql in Supabase first.';
+const cooldownLeft = m => (m && m.cooldown_until ? new Date(m.cooldown_until) - Date.now() : 0);
+// "2d 05:12:59", "05:12:59"
+function cooldownText(ms) {
+  let s = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(s / 86400);
+  s %= 86400;
+  const p = n => String(n).padStart(2, '0');
+  return (d ? d + 'd ' : '') + p(Math.floor(s / 3600)) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60);
+}
+// 72 -> "3 days", 5 -> "5 hours"
+const cooldownLabel = hours => (hours % 24 === 0 && hours >= 24
+  ? `${hours / 24} ${hours === 24 ? 'day' : 'days'}` : `${hours} ${hours === 1 ? 'hour' : 'hours'}`);
 function missionEnds(m) {
   if (isRestock(m)) return [m.priority ? 'Out of stock' : 'Until restocked', 'muted'];
   if (m.phase === 'closed') return ['Closed', 'muted'];
   if (m.phase === 'ended') return ['Ended ' + dtDate(m.ends_at), 'muted'];
   if (m.phase === 'upcoming') return ['Starts in ' + timeLeft(m.starts_at), 'muted'];
+  if (hasNoDeadline(m)) return ['No deadline', 'muted'];
   return [timeLeft(m.ends_at), 'akp dt-strong'];
 }
 function buildMissionTools() {
@@ -787,11 +988,26 @@ function buildMissionTools() {
     b.onclick = () => { if (missionPrioOn.has(n)) missionPrioOn.delete(n); else missionPrioOn.add(n); drawAdminMissions(); };
     prios.append(b);
   });
-  bar.append(search, phases, prios);
+  const cats = el('div', undefined, 'dt-seg dt-cat');
+  cats.setAttribute('role', 'group');
+  cats.setAttribute('aria-label', 'Filter by type (none selected = all)');
+  cats.hidden = true;
+  Object.entries(MISSION_CATS).forEach(([key, label]) => {
+    const b = el('button', undefined, 'dt-seg-btn');
+    b.type = 'button';
+    b.dataset.cat = key;
+    b.title = `Only ${label} missions. Click again to show all.`;
+    b.append(el('span', label), el('small', '', 'dt-n'));
+    b.onclick = () => { missionCatOn = missionCatOn === key ? '' : key; drawAdminMissions(); };
+    cats.append(b);
+  });
+  bar.append(search, phases, prios, cats);
   box.append(head, bar);
 }
+let missionCatOn = ''; // Admin > All missions: '' (all), 'gather' or 'crafting'
 async function renderAdminMissions(code) {
   buildMissionTools();
+  loadMissionRules(code);
   const id = ++adminMissionLoad;
   $('admin-missions-list').replaceChildren(loadingNode());
   try {
@@ -803,13 +1019,93 @@ async function renderAdminMissions(code) {
     if (id === adminMissionLoad) $('admin-missions-list').replaceChildren(el('p', 'Could not load: ' + err.message, 'muted'));
   }
 }
+// ----- Delete a mission (patch 20) -----
+// The server says what deleting it would remove and what it keeps (and refuses it while a delivery waits for review);
+// the admin reads that before confirming. What was already paid or approved is never touched.
+const PATCH20 = 'Run patch_20_delete_missions.sql in Supabase first.';
+function missionDeleteText(m, u) {
+  const items = (m.items || []).length;
+  const removes = [`the mission and its ${countText(items, 'item', 'items')}`];
+  if (Number(u.takes_in_progress)) removes.push(`the progress of ${countText(u.takes_in_progress, 'member who is working on it', 'members who are working on it')} (they are told)`);
+  if (Number(u.takes_completed)) removes.push(`${countText(u.takes_completed, 'completed take', 'completed takes')} of members`);
+  if (Number(u.followers)) removes.push(`${countText(u.followers, 'follow / favorite mark', 'follow / favorite marks')}`);
+  const keeps = ['the AKP and aUEC already paid', 'the vault stock'];
+  if (Number(u.approved_deliveries)) keeps.unshift(countText(u.approved_deliveries, 'approved delivery', 'approved deliveries'));
+  if (Number(u.payouts_kept)) keeps.unshift(countText(u.payouts_kept, 'reward paid in the history', 'rewards paid in the history'));
+  return `Delete the mission "${m.title}"? It removes: ${removes.join('; ')}. It keeps: ${keeps.join('; ')}. This cannot be undone.`;
+}
+function missionDeleteButton(m) {
+  if (isRestock(m)) return null; // restock missions come from the minimum stock of an item, not from a saved mission
+  const button = el('button', 'Delete', 'danger');
+  button.type = 'button';
+  button.title = 'Delete this mission';
+  button.setAttribute('aria-label', 'Delete the mission ' + m.title);
+  button.onclick = async () => {
+    const code = state.code;
+    button.disabled = true;
+    try {
+      // First look at what it would remove, with the server's own rules (it also says why it would refuse).
+      const u = await api.missionDeleteImpact(code, m.id);
+      if (code !== state.code) return;
+      if (u && u.can_delete === false) { $('status').textContent = 'Cannot delete "' + m.title + '": ' + (u.blocked || 'not allowed') + '.'; return; }
+      if (!await askConfirm(missionDeleteText(m, u || {}))) return;
+      const done = await api.deleteMission(code, m.id, m.version);
+      if (code !== state.code) return;
+      if (editingMission && String(editingMission.id) === String(m.id)) resetMissionForm();
+      const told = done && Number(done.notified) ? ` (${countText(done.notified, 'member told', 'members told')})` : '';
+      $('status').textContent = `Mission deleted: ${m.title}${told}.`;
+      renderAdminMissions(code);
+    } catch (err) {
+      if (code === state.code) $('status').textContent = missingFn(err) ? PATCH20 : 'Not deleted: ' + err.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+// ----- Renew (general missions): the same mission again, with new dates -----
+// Opens the form as a NEW mission with the data of this one. The new one starts when this one ends (or now) and lasts as long;
+// the admin looks at it and presses "Save mission". This mission stays as it is (Ended, kept for the admins).
+function renewMission(m) {
+  resetMissionForm();
+  if (window.AzKzAdminUI) window.AzKzAdminUI.open('mission-form');
+  const f = $('mission-form').elements;
+  f.title.value = m.title;
+  f.description.value = m.description || '';
+  f.status.value = 'active';
+  const noEnd = hasNoDeadline(m);
+  const oldStart = new Date(m.starts_at).getTime();
+  const oldEnd = new Date(m.ends_at).getTime();
+  const length = noEnd ? 7 * 86400000 : Math.max(86400000, oldEnd - oldStart);
+  const start = Math.max(Date.now(), noEnd ? 0 : oldEnd);
+  f.starts_at.value = toInput(new Date(start));
+  f.no_deadline.checked = noEnd;
+  f.ends_at.value = noEnd ? '' : toInput(new Date(start + length));
+  drawDeadline();
+  $('mission-lines').replaceChildren();
+  (m.items || []).forEach(addMissionLine);
+  fillMissionSettings({ ...m, completed_at: null }); // a paid mission is locked: its copy is not
+  $('mission-form-title').textContent = 'Renew mission: ' + m.title;
+  $('mission-form').scrollIntoView({ block: 'start' });
+  f.title.focus();
+  $('status').textContent = `Renewing "${m.title}": check the dates and press Save mission. The original stays as it is.`;
+}
+function missionRenewButton(m) {
+  if (isRestock(m) || isIndividual(m)) return null; // an individual mission repeats with its cooldown or its rotation set
+  const button = el('button', 'Renew');
+  button.type = 'button';
+  button.title = 'Copy this mission with new dates';
+  button.onclick = () => renewMission(m);
+  return button;
+}
 function drawAdminMissions() {
   if (!adminMissionData || !missionToolsBox) return;
   const all = adminMissionData;
   const matches = m => !missionTerm || [m.title, m.description, ...(m.items || []).map(i => i.name)].join(' ').toLowerCase().includes(missionTerm);
   const searched = all.filter(matches);
   const inPhase = searched.filter(m => missionPhase === 'all' || missionPhaseOf(m) === missionPhase);
-  const shown = inPhase.filter(m => !missionPrioOn.size || missionPrioOn.has(missionLevel(m)))
+  const catOk = m => !missionCatOn || !missionCatsReady || m.category === missionCatOn;
+  const shown = inPhase.filter(m => (!missionPrioOn.size || missionPrioOn.has(missionLevel(m))) && catOk(m))
     .map((m, i) => ({ m, i }))
     .sort((a, b) => (missionLevel(a.m) - missionLevel(b.m)) ||
       (new Date(a.m.ends_at || 0) - new Date(b.m.ends_at || 0)) || (a.i - b.i)).map(x => x.m);
@@ -818,6 +1114,12 @@ function drawAdminMissions() {
     const key = b.dataset.phase;
     b.setAttribute('aria-pressed', String(key === missionPhase));
     b.querySelector('.dt-n').textContent = formatNumber(key === 'all' ? searched.length : searched.filter(m => missionPhaseOf(m) === key).length);
+  });
+  const catBox = missionToolsBox.querySelector('.dt-cat');
+  if (catBox) catBox.hidden = !missionCatsReady;
+  missionToolsBox.querySelectorAll('[data-cat]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.cat === missionCatOn));
+    b.querySelector('.dt-n').textContent = formatNumber(inPhase.filter(m => m.category === b.dataset.cat).length);
   });
   missionToolsBox.querySelectorAll('[data-prio]').forEach(b => {
     const n = Number(b.dataset.prio);
@@ -831,6 +1133,8 @@ function drawAdminMissions() {
     name.append(el('strong', m.title));
     if (editingId && String(editingId) === String(m.id)) name.append(dtChip('Editing', 'edit'));
     if (m.completed_at) name.append(dtChip('✓ Paid', 'ok'));
+    if (m.rotation_set) name.append(dtChip('Set ' + m.rotation_set, 'info'));
+    if (missionCatsReady && MISSION_CATS[m.category] && !isRestock(m)) name.append(dtChip(MISSION_CATS[m.category], 'cat-' + m.category));
     const items = (m.items || []).map(i => `${i.name} ${amount(i.target)} ${i.unit}`).join(', ');
     const kind = isRestock(m) ? dtChip('Restock', 'info') : isIndividual(m) ? dtChip('Individual', 'gold') : dtChip('General');
     const pct = missionProgress(m);
@@ -867,14 +1171,14 @@ function drawAdminMissions() {
     const rewardLine = missionRewardLine(m);
     return dtRow([dtCell(prioChip(level)), dtCell(name, 'dt-main', [m.description, items].filter(Boolean).join('\n')),
       dtCell(kind), dtCell(missionRewardShort(m), 'dt-nowrap', rewardLine ? rewardLine.textContent : ''),
-      dtCell(progress), dtCell(el('span', ends, endsCls), 'dt-nowrap', m.ends_at ? dateText(m.ends_at) : ''),
-      dtCell(follow), dtCell(contrib), dtCell(dtButtons(results, edit), 'dt-end')],
+      dtCell(progress), dtCell(el('span', ends, endsCls), 'dt-nowrap', m.ends_at && !hasNoDeadline(m) ? dateText(m.ends_at) : ''),
+      dtCell(follow), dtCell(contrib), dtCell(dtButtons(results, missionRenewButton(m), edit, missionDeleteButton(m)), 'dt-end')],
     `prio-${level}` + (editingId && String(editingId) === String(m.id) ? ' dt-editing' : '') + (missionPhaseOf(m) === 'ended' ? ' dt-dim' : ''));
   });
   let empty = 'No missions yet. Use "+ Add mission".';
-  if (all.length && !shown.length) empty = missionTerm || missionPrioOn.size ? 'No mission matches the search or the filters.'
+  if (all.length && !shown.length) empty = missionTerm || missionPrioOn.size || missionCatOn ? 'No mission matches the search or the filters.'
     : `No ${missionPhase} missions.`;
-  $('admin-missions-list').replaceChildren(rows.length ? dtTable(MISSION_COLS, rows, 'dt-missions prio-stripes') : el('p', empty, 'muted'));
+  $('admin-missions-list').replaceChildren(rows.length ? dtTable(MISSION_COLS, rows, 'dt-missions prio-stripes dt-scroll') : el('p', empty, 'muted'));
 }
 
 // ---------- Priority levels: P1 (urgent, gold star), P2 (important, silver star), P3 (normal, cyan star) ----------
@@ -1026,7 +1330,7 @@ let noticeTimer;
 new MutationObserver(() => {
   clearTimeout(noticeTimer);
   const text = $('status').textContent;
-  const success = /^(Published|Sale (submitted|approved|rejected)|Request updated|Handle saved|Sent |This transfer had|Item saved|Item deleted|Vault row deleted|Items imported|Event saved|Mission saved|Priority |Request cancelled|Listing |AKP updated|AKP were already|Cleanup (done|sent|rejected|cancelled)|Purchase (order sent|approved|rejected)|Order (approved|rejected)|Party loot (approved|rejected)|Conversion (requested|cancelled|approved|rejected|settings saved)|Logs? deleted|Stock moved|Handle changed|Add to Vault delivery sent|Mission (taken|left)|aUEC marked|AKP transfers (on|off))/.test(text);
+  const success = /^(Published|Sale (submitted|approved|rejected)|Request updated|Handle saved|Sent |This transfer had|Item saved|Item deleted|Vault row deleted|Items imported|Event saved|Mission saved|Priority |Request cancelled|Listing |AKP updated|AKP were already|Cleanup (done|sent|rejected|cancelled)|Purchase (order sent|approved|rejected)|Order (approved|rejected)|Party loot (approved|rejected)|Conversion (requested|cancelled|approved|rejected|settings saved)|Logs? deleted|Stock moved|Handle changed|Add to Vault delivery sent|Mission (taken|left|deleted|limit saved)|Rotation saved|aUEC marked|AKP transfers (on|off))/.test(text);
   $('status').classList.toggle('success', success);
   $('notice').hidden = !text;
   if (success) noticeTimer = setTimeout(() => { $('status').textContent = ''; }, 6000);
@@ -2395,11 +2699,32 @@ let vaultTotals = []; // totals of the vault with image and group, as members se
 const groupsMissing = list => list.length > 0 && list.every(x => x.vault_group === undefined);
 const STEP19 = 'AzKz Vault needs azkz_install.sql in Supabase.';
 async function fetchVault(code) {
-  const list = await rpc(code, 'vault_totals');
+  const [list, offer] = await Promise.all([rpc(code, 'vault_totals'), fetchVaultOffer(code)]);
   if (code !== state.code) return [];
   if (groupsMissing(list)) throw new Error(STEP19);
+  // An item the Org is not buying can only be added while it is part of a mission running now (a restock alone is not
+  // enough). Without patch 24 nothing changes.
+  if (offer) list.forEach(x => {
+    const o = offer.get(String(x.id));
+    if (x.sellable && o && !o.buying && !o.in_mission) x.sellable = false;
+  });
   vaultTotals = list;
   return list;
+}
+// What the Org takes (patch 24): id -> { buying, in_mission }. null when the patch is not installed. Kept for 30 seconds.
+let vaultOffer = { code: null, at: 0, map: null, missing: false };
+async function fetchVaultOffer(code) {
+  if (vaultOffer.missing && vaultOffer.code === code) return null;
+  if (vaultOffer.code === code && vaultOffer.map && Date.now() - vaultOffer.at < 30000) return vaultOffer.map;
+  try {
+    const rows = await rpc(code, 'vault_offer');
+    const map = new Map((Array.isArray(rows) ? rows : []).map(r => [String(r.id), { buying: !!r.buying, in_mission: !!r.in_mission }]));
+    vaultOffer = { code, at: Date.now(), map, missing: false };
+    return map;
+  } catch (err) {
+    vaultOffer = { code, at: Date.now(), map: null, missing: missingFn(err) };
+    return null;
+  }
 }
 // Restock missions of the AzKz Vault (needs patch_09_restock_in_vault.sql): an item with a minimum stock. They never
 // disappear: when the minimum is reached the priority drops to P3 and the counter keeps going up.
@@ -2672,8 +2997,10 @@ const LOG_NAMES = {
   catalog_add: 'Item list: item added', catalog_edit: 'Item list: item edited',
   request_cancel: 'Request cancelled', catalog_priority: 'Item list: priority changed',
   event_add: 'Event added', event_edit: 'Event edited',
-  mission_add: 'Mission added', mission_edit: 'Mission edited',
-  akp_grant: 'AKP given or removed', listing_add: 'Shop Service added', listing_remove: 'Shop Service removed',
+  mission_add: 'Mission added', mission_edit: 'Mission edited', mission_delete: 'Mission deleted',
+  mission_cooldown: 'Mission cooldown changed', mission_set: 'Mission rotation set changed',
+  mission_rules: 'Mission limit changed', mission_rotation: 'Mission rotation changed',
+  akp_grant: 'AKP given or removed', listing_add: 'Shop Service added', listing_remove: 'Shop Service removed', listing_edit: 'Shop Service edited',
   image_add: 'Image uploaded', manual_login: 'Manual sign-in used',
   conversion_settings: 'AKP to aUEC: settings changed', conversion_approve: 'AKP to aUEC: conversion approved',
   conversion_reject: 'AKP to aUEC: conversion rejected',
@@ -3651,7 +3978,7 @@ function renderAdmin() {
   }
   if (state.tab === 'admin_items') renderCatalog(code);
   if (state.tab === 'admin_akp') { renderGrant(code); renderConversionsAdmin(code); }
-  if (state.tab === 'admin_listings') fillTable('admin-listings-list', () => api.getAdminPosts(code), LISTING_COLS, adminPostRow, 'No listings in the shop.');
+  if (state.tab === 'admin_listings') fillTable('admin-listings-list', () => api.getAdminPosts(code), LISTING_COLS, adminPostRow, 'No listings in the shop.', 'dt-listings');
   if (state.tab === 'admin_events') {
     fillTable('admin-events-list', () => api.getAdminEvents(code), EVENT_COLS, adminEventRow, 'No events yet.');
     loadEventImages(code);
@@ -3917,7 +4244,11 @@ function markButtons(m) {
       b.title = 'You completed this mission. It cannot be repeated.';
       bar.append(b);
     } else {
-      bar.append(make('in_progress', '✕ Leave mission', '▶ Take mission', 'mark-on leave'));
+      const take = make('in_progress', '✕ Leave mission', '▶ Take mission', 'mark-on leave');
+      // In cooldown or at the limit of active missions: the button says why and cannot be used (the server checks it too).
+      const lock = missionTakeLock(m);
+      if (lock) { take.disabled = true; take.textContent = lock.text; take.title = lock.title; take.classList.add('mq-locked'); }
+      bar.append(take);
     }
     bar.append(make('favorite', '★ Favorite', '☆ Add to favorites'));
     return bar;
@@ -3944,13 +4275,13 @@ function missionNote(m) {
     ? (m.priority ? 'The vault is out of stock'
       : `Open until the vault holds ${amount(first.target)} ${first.unit}`)
     : {
-      running: 'Ends in ' + timeLeft(m.ends_at) + ' · ' + dateText(m.ends_at),
+      running: hasNoDeadline(m) ? 'No deadline' : 'Ends in ' + timeLeft(m.ends_at) + ' · ' + dateText(m.ends_at),
       upcoming: 'Starts ' + dateText(m.starts_at),
       ended: 'Ended ' + dateText(m.ends_at),
       closed: 'Closed',
     }[m.phase];
 }
-const missionNoteClass = m => (m.priority ? 'status-pending' : m.phase === 'running' ? 'akp' : 'muted');
+const missionNoteClass = m => (m.priority ? 'status-pending' : m.phase === 'running' && !hasNoDeadline(m) ? 'akp' : 'muted');
 // Why a mission is where it is on the page: the same words as the buttons.
 const missionTagText = m => [m.in_progress ? '▶ Following' : '',
   m.favorite ? '★ Favorite' : ''].filter(Boolean).join(' · ');
@@ -3971,15 +4302,15 @@ function goalRow(m, i, forMember) {
     row.append(el('small', `Missing ${amount(m.missing)} ${i.unit}` + (hasPrice(i.price)
       ? ` · The Org pays ${amount(i.price)} AKP per ${i.unit === 'SCU' ? 'SCU' : 'unit'}` : ''), 'muted'));
   } else if (forMember === true) {
-    row.append(el('small', (i.price === null || i.price === undefined ? 'No price set'
-      : `${amount(i.price)} AKP per ${i.unit === 'SCU' ? 'SCU' : 'unit'}`) +
-      ` · You delivered ${amount(i.mine)} ${i.unit}`, 'muted'));
+    row.append(el('small', itemPriceText(i) + ` · You delivered ${amount(i.mine)} ${i.unit}`, 'muted'));
   }
   return row;
 }
 // The buttons of a mission. A restock mission cannot be marked: it offers Add to Vault instead.
 function missionAction(m, forMember) {
   if (isRestock(m) && state.user && state.user.is_member) {
+    const known = vaultTotals.find(x => String(x.id) === String(m.item_id));
+    if (known && !known.sellable) return null; // the Org is not buying it (patch 24)
     const sell = el('button', 'Add to Vault', 'primary');
     sell.type = 'button';
     sell.onclick = () => openTrade('sell', m.item_id);
@@ -3991,18 +4322,22 @@ function missionCard(m, forMember) {
   const restock = isRestock(m);
   const head = el('h3', m.title, 'm-head');
   head.append(' ', prioChip(missionLevel(m)));
+  const catChip = missionCatChip(m);
+  if (catChip) head.append(' ', catChip);
   if (m.in_progress) head.append(' ', el('span', '▶ You are following this mission', 'mission-mark'));
   const node = card(...[
     head,
     el('p', missionNote(m), missionNoteClass(m)),
     m.description && !restock ? el('p', m.description, 'description') : null,
     forMember === true ? missionRewardPanel(m) : missionRewardLine(m),
-    ...m.items.map(i => goalRow(m, i, forMember)),
+    ...(forMember === true && !restock ? [missionDeliverBlock(m)] : m.items.map(i => goalRow(m, i, forMember))),
+    forMember === true ? missionCooldownBlock(m) : null,
     missionAction(m, forMember),
   ].filter(Boolean));
   if (m.in_progress) node.classList.add('tracked');
   if (restock) node.classList.add('restock');
   node.classList.add('prio-' + missionLevel(m));
+  if (forMember === true) node.classList.add('mc3-detail', 'cat-' + missionCatKey(m));
   return node;
 }
 // ---------- Missions: cards of the same size, or one row per mission ----------
@@ -4012,9 +4347,26 @@ const MISSION_TILE_ITEMS = 2;
 let missionView = 'cards'; // 'cards' | 'list', remembered in this browser
 try { if (localStorage.getItem('portal_mission_view') === 'list') missionView = 'list'; } catch (e) { /* ignore */ }
 // The full mission in the floating window. Marking it there refreshes the page, which closes the window.
+// "Deliver" of a general mission: opens Add to Vault with the items of the mission already chosen. Every approved delivery
+// between the start and the end counts for it; there is nothing to take first.
+function generalDeliverButton(m) {
+  if (!(state.user && state.user.is_member) || isRestock(m) || isIndividual(m) || m.phase !== 'running') return null;
+  const ids = (m.items || []).map(i => i.item_id).filter(Boolean);
+  if (!ids.length) return null;
+  const button = el('button', 'Deliver', 'primary');
+  button.type = 'button';
+  button.title = 'Add the items of this mission to the vault';
+  button.onclick = () => openTrade('sell', null, { itemIds: ids });
+  return button;
+}
 function openMissionDetail(m) {
   const node = missionCard(m, true);
   node.classList.add('mission-detail');
+  const deliver = generalDeliverButton(m);
+  if (deliver) {
+    const bar = node.querySelector('.marks');
+    if (bar) bar.prepend(deliver); else node.append(deliver);
+  }
   $('detail-body').replaceChildren(node);
   // The first thing focused is the main button of the mission (Deliver / Take mission), not the X.
   const firstAction = node.querySelector('button:not([disabled])');
@@ -4048,8 +4400,32 @@ function missionChips(m) {
   const chips = [];
   if (m.in_progress) chips.push(el('span', '▶ Following', 'mission-mark'));
   if (m.favorite) chips.push(el('span', '★ Favorite', 'mission-mark fav'));
+  if (m.rotation_set) chips.push(el('span', 'Set ' + m.rotation_set, 'mission-mark mq-set'));
+  const cat = missionCatChip(m);
+  if (cat) chips.push(cat);
   return chips;
 }
+// ---------- Gather / Crafting (patch 24) ----------
+// false while the patch is not installed: then no chip, no filter and no field in the form are shown.
+let missionCatsReady = false;
+const MISSION_CATS = { gather: 'Gather', crafting: 'Crafting' };
+async function fetchMissionCats(code) {
+  try {
+    const rows = await rpc(code, 'mission_categories');
+    missionCatsReady = true;
+    return new Map((Array.isArray(rows) ? rows : []).map(r => [String(r.id), r.category]));
+  } catch (err) {
+    missionCatsReady = false;
+    return null;
+  }
+}
+// Every mission without a category is Gather.
+const withMissionCats = (list, cats) => (cats ? list.map(m => ({ ...m, category: cats.get(String(m.id)) || 'gather' })) : list);
+function missionCatChip(m) {
+  if (!m || !missionCatsReady || !MISSION_CATS[m.category] || isRestock(m)) return null;
+  return el('span', MISSION_CATS[m.category], 'mission-mark mk-cat mk-' + m.category);
+}
+let missionKind = ''; // the filter of the Missions window: '' (all), 'gather' or 'crafting'
 // The secondary text of a mission card lives behind an (i): a tooltip with the mouse, and a tap opens it under the
 // item (phones have no mouse). Returns [button, detail line]; the detail line starts hidden.
 let missionInfoId = 0;
@@ -4075,9 +4451,10 @@ function missionInfo(label, text) {
 // The two reward boxes. Null when the mission pays nothing that can be shown.
 function missionRewardTiles(m) {
   const items = missionItemsAkp(m);
+  const itemsAuec = missionItemsAuec(m);
   const akp = Number(m.reward_akp || 0);
   const auec = Number(m.reward_auec || 0);
-  if (!items && !akp && !auec) return null;
+  if (!items && !itemsAuec && !akp && !auec) return null;
   const individual = isIndividual(m);
   const tile = (label, value, cls, sub) => {
     const t = el('div', undefined, 'mrw-tile');
@@ -4093,10 +4470,14 @@ function missionRewardTiles(m) {
     return t;
   };
   const box = el('div', undefined, 'mrw');
-  box.append(items
-    ? tile('Items', formatNumber(items.total) + ' AKP', 'akp',
-      (individual ? 'Per member' : 'Up to, for every delivery') + (items.all ? '' : ' · items without a price are not counted'))
-    : tile('Items', '—', 'muted', 'No item has a price'));
+  // The items: their AKP and, for the items that only have an aUEC price, that aUEC as an extra ("300 AKP + 12,000 aUEC").
+  if (items || itemsAuec) {
+    const text = [items ? formatNumber(items.total) + ' AKP' : '', itemsAuec ? auecText(itemsAuec.total) : ''].filter(Boolean).join(' + ');
+    const unpriced = (m.items || []).some(i => !hasPrice(i.price) && !isAuecOnly(i));
+    box.append(tile('Items', text, items ? 'akp' : 'gold',
+      (individual ? 'Per member' : 'Up to, for every delivery') + (itemsAuec ? ' · the aUEC of the aUEC-only items are paid in game' : '') +
+      (unpriced ? ' · items without a price are not counted' : '')));
+  } else box.append(tile('Items', '—', 'muted', 'No item has a price'));
   const money = [akp ? formatNumber(akp) + ' AKP' : '', auec ? auecText(auec) : ''].filter(Boolean).join(' + ');
   const when = individual ? (m.repeatable ? 'Each completion' : 'Once, on completion')
     : m.completed_at ? '✓ Paid'
@@ -4126,11 +4507,12 @@ function missionItemLine(m, i) {
   const target = Number(i.target) || 1;
   const done = taken && delivered >= target;
   const tip = [hasPrice(i.price) ? `${amount(i.price)} AKP per ${perUnit(i.unit)} · ${formatNumber(lineValue(i.target, i.price))} AKP total`
-    : 'No price set: not paid in AKP',
+    : isAuecOnly(i) ? `${formatNumber(i.price_auec)} aUEC per ${perUnit(i.unit)} · ${formatNumber(lineAuec(i.target, i.price_auec))} aUEC total · paid in game, no AKP`
+      : 'No price set: nobody can deliver it',
   !taken ? 'Take the mission to start' : `${amount(delivered)} / ${amount(i.target)} delivered`,
   pending ? `${qtyText(pending, i.unit)} waiting for an admin` : ''].filter(Boolean).join(' · ');
   const [info, detail] = missionInfo('Details of ' + i.name, tip);
-  if (!hasPrice(i.price)) info.classList.add('warn');
+  if (!hasPrice(i.price) && !isAuecOnly(i)) info.classList.add('warn'); // only an item with no price at all is a warning
   row.append(missionItemThumb(i), main, info);
   if (taken) {
     if (done) row.classList.add('done');
@@ -4202,19 +4584,22 @@ function missionActionsBlock(m) {
 // opts.forMember: the Missions window. opts.compact (My Account): see missionTileCompact.
 function missionTile(m, opts = {}) {
   if (opts.compact) return missionTileCompact(m, opts);
+  if (opts.forMember) return missionTile3(m);
   const head = el('div', undefined, 'mc-head');
   const bar = el('div', undefined, 'm-titlebar');
   bar.append(missionTitle(m), prioChip(missionLevel(m)), ...missionChips(m));
   // Only "Ends in 27 days" on the card; the exact date is the tooltip.
   const note = missionNote(m) || '';
-  const short = m.phase === 'running' && m.ends_at ? 'Ends in ' + timeLeft(m.ends_at) : note;
+  const short = m.phase === 'running' && m.ends_at && !hasNoDeadline(m) ? 'Ends in ' + timeLeft(m.ends_at) : note;
   const when = el('p', short, 'm-when ' + missionNoteClass(m));
   if (short !== note) when.title = note;
   head.append(bar, when);
   // Order: what the mission is (briefing), what to deliver, what it pays, its rules, the buttons.
-  const node = card(head, missionNoteNode(m), missionItemsBlock(m, 3), missionRewardTiles(m), missionRuleTags(m),
+  const cooldown = opts.forMember ? missionCooldownBlock(m) : null;
+  const node = card(head, missionNoteNode(m), missionItemsBlock(m, 3), missionRewardTiles(m), missionRuleTags(m), cooldown,
     opts.forMember ? missionActionsBlock(m) : null);
   node.classList.add('mission-tile', 'mission-card2');
+  if (cooldown) node.classList.add('mq-cooling');
   missionMarks(node, m);
   return node;
 }
@@ -4231,6 +4616,234 @@ function missionTileCompact(m, opts) {
   node.classList.add('mission-tile', 'compact');
   missionMarks(node, m);
   return node;
+}
+// ---------- Missions window v161: cards (colour strip + priority glow + reward box) and list (one row, opens below) ----------
+// The category gives the colour of the strip (Gather green, Crafting violet, Restock amber); the priority gives the glow
+// at the top of the card (P1 gold, P2 cyan, P3 none). The reward box is the same one of the details window, smaller.
+const missionCatKey = m => (isRestock(m) ? 'restock' : missionCatsReady && MISSION_CATS[m.category] ? m.category : 'none');
+const missionUrgent = m => m.phase === 'running' && !!m.ends_at && !hasNoDeadline(m) && !isRestock(m) &&
+  new Date(m.ends_at) - Date.now() < 3 * 86400000;
+// "★ P2 · ▶ Following · Set A · Crafting · Individual · Ends in 24 days" in one quiet line.
+function missionMetaLine(m) {
+  const level = missionLevel(m);
+  const box = el('div', undefined, 'mm-meta');
+  const parts = [];
+  const prio = el('span', undefined, 'mm-prio p' + level);
+  prio.title = `Priority P${level}: ${PRIO_NAMES[level]}`;
+  prio.append(prioStar(level, 12), document.createTextNode('P' + level));
+  parts.push(prio);
+  if (m.in_progress) parts.push(el('span', '▶ Following', 'mm-on'));
+  if (m.rotation_set) parts.push(el('span', 'Set ' + m.rotation_set));
+  if (missionCatKey(m) === 'gather' || missionCatKey(m) === 'crafting') parts.push(el('span', MISSION_CATS[m.category], 'mm-cat ' + m.category));
+  parts.push(el('span', isRestock(m) ? 'Restock' : isIndividual(m) ? 'Individual' : 'General'));
+  const note = missionNote(m) || '';
+  const short = m.phase === 'running' && m.ends_at && !hasNoDeadline(m) && !isRestock(m) ? 'Ends in ' + timeLeft(m.ends_at) : note;
+  const when = el('span', short, missionUrgent(m) ? 'mm-urgent' : '');
+  if (short !== note) when.title = note;
+  parts.push(when);
+  parts.forEach((p, i) => { if (i) box.append(el('i', '·', 'mm-dot')); box.append(p); });
+  return box;
+}
+// What completing the mission pays, with the same rules as the details window: { label, akp, auec, extra } or null.
+function missionPayTotals(m) {
+  const items = m.items || [];
+  const itemsAkp = items.filter(i => hasPrice(i.price) && Number(i.target) > 0).reduce((s, i) => s + lineValue(i.target, i.price), 0);
+  const itemsAuec = items.filter(i => isAuecOnly(i) && Number(i.target) > 0).reduce((s, i) => s + lineAuec(i.target, i.price_auec), 0);
+  const akpBonus = Number(m.reward_akp || 0);
+  const auecBonus = Number(m.reward_auec || 0);
+  if (isRestock(m)) return itemsAkp ? { label: 'The Org pays, up to', akp: itemsAkp, auec: 0, extra: '' } : null;
+  if (isIndividual(m)) {
+    const akp = itemsAkp + akpBonus;
+    const auec = itemsAuec + auecBonus;
+    return akp || auec ? { label: m.repeatable ? 'Completing it pays, each time' : 'Completing it pays', akp, auec, extra: '' } : null;
+  }
+  if (itemsAkp || itemsAuec) {
+    const bonus = [akpBonus ? formatNumber(akpBonus) + ' AKP' : '', auecBonus ? auecText(auecBonus) : ''].filter(Boolean).join(' + ');
+    return { label: 'Every approved delivery pays, up to', akp: itemsAkp, auec: itemsAuec, extra: bonus ? '+ bonus ' + bonus : '' };
+  }
+  return akpBonus || auecBonus ? { label: 'Completing the mission pays', akp: akpBonus, auec: auecBonus, extra: '' } : null;
+}
+function missionPayBox(m) {
+  const t = missionPayTotals(m);
+  if (!t) return null;
+  const box = el('div', undefined, 'mpay');
+  const num = el('div', undefined, 'mpay-v');
+  if (t.akp) num.append(el('span', formatNumber(t.akp) + ' AKP', 'akp'));
+  if (t.akp && t.auec) num.append(el('span', '+', 'mpay-plus'));
+  if (t.auec) num.append(el('span', auecText(t.auec), 'gold'));
+  box.append(el('small', t.label), num);
+  if (t.extra) box.append(el('small', t.extra, 'mpay-extra'));
+  return box;
+}
+// The progress of one item for this member (individual) or for the Org (general).
+function missionItemState(m, i) {
+  const individual = isIndividual(m);
+  const taken = !(individual && !m.take) && !isRestock(m);
+  const progress = taken && individual ? ((m.take.progress || []).find(p => p.item_id === i.item_id) || null) : null;
+  const delivered = taken ? Number(individual ? (progress ? progress.delivered : i.mine || 0) : i.delivered || 0) : 0;
+  const pending = progress ? Number(progress.pending || 0) : 0;
+  const target = Number(i.target) || 1;
+  return { taken, delivered, pending, target, done: taken && delivered >= target };
+}
+// Card: picture, name and quantity; a thin bar once there is progress.
+function missionItemMini(m, i) {
+  const s = missionItemState(m, i);
+  const row = el('div', undefined, 'mm-item' + (s.done ? ' done' : ''));
+  const thumbNode = missionItemThumb(i);
+  thumbNode.className = 'thumb mm-thumb';
+  row.append(thumbNode, el('span', i.name, 'mm-name'), el('b', qtyText(i.target, i.unit), 'mm-qty'));
+  row.title = `${i.name} · ${qtyText(i.target, i.unit)} · ${itemPriceText(i)}`;
+  if (s.taken && s.delivered > 0) {
+    const bar = el('progress');
+    bar.max = s.target;
+    bar.value = Math.min(s.delivered, s.target);
+    bar.setAttribute('aria-label', `${i.name}: ${amount(s.delivered)} of ${amount(i.target)} ${i.unit}`);
+    row.append(bar);
+  }
+  return row;
+}
+// Details (window and open list row): every item with its price, total and progress written out, no (i) to open.
+function missionDeliverRow(m, i) {
+  const s = missionItemState(m, i);
+  const row = el('div', undefined, 'md-row' + (s.done ? ' done' : ''));
+  const info = el('div', undefined, 'md-info');
+  const price = hasPrice(i.price) ? `${amount(i.price)} AKP per ${perUnit(i.unit)} · ${formatNumber(lineValue(i.target, i.price))} AKP total`
+    : isAuecOnly(i) ? `${formatNumber(i.price_auec)} aUEC per ${perUnit(i.unit)} · ${formatNumber(lineAuec(i.target, i.price_auec))} aUEC total, paid in game`
+      : 'No price set: nobody can deliver it';
+  const state2 = isRestock(m) ? '' : !s.taken ? 'Take the mission to start' : `${amount(s.delivered)} / ${amount(i.target)} delivered`;
+  info.append(el('strong', i.name), el('small', [price, state2, s.pending ? `${qtyText(s.pending, i.unit)} waiting for an admin` : ''].filter(Boolean).join(' · ')));
+  const thumbNode = missionItemThumb(i);
+  thumbNode.className = 'thumb md-thumb';
+  row.append(thumbNode, info, el('b', qtyText(i.target, i.unit), 'md-qty'));
+  if (s.taken) {
+    const bar = el('progress');
+    bar.max = s.target;
+    bar.value = Math.min(s.delivered, s.target);
+    bar.setAttribute('aria-label', `${i.name}: ${amount(s.delivered)} of ${amount(i.target)} ${i.unit}`);
+    row.append(bar);
+  }
+  return row;
+}
+function missionDeliverBlock(m) {
+  const box = el('div', undefined, 'md-list');
+  box.append(el('p', isIndividual(m) ? 'Deliver (each member)' : 'Deliver', 'md-label'));
+  (m.items || []).forEach(i => box.append(missionDeliverRow(m, i)));
+  return box;
+}
+// "Add to favorites" of the mark buttons, as a ☆ / ★ icon (same action, same request).
+function missionStarFrom(bar, m) {
+  if (!bar) return null;
+  const fav = [...bar.querySelectorAll('button')].find(b => /favorite/i.test(b.textContent));
+  if (!fav) return null;
+  fav.remove();
+  fav.textContent = m.favorite ? '★' : '☆';
+  fav.className = 'mm-star' + (m.favorite ? ' on' : '');
+  fav.title = m.favorite ? 'Remove from favorites' : 'Add to favorites';
+  fav.setAttribute('aria-label', fav.title + ': ' + m.title);
+  return fav;
+}
+function missionTile3(m) {
+  const node = el('article', undefined, `card mission-tile mc3 cat-${missionCatKey(m)}`);
+  const head = el('div', undefined, 'mc3-head');
+  head.append(missionTitle(m));
+  const action = missionAction(m, true);
+  const star = action && action.classList.contains('marks') ? missionStarFrom(action, m) : null;
+  if (star) head.append(star);
+  const items = el('div', undefined, 'mm-items');
+  const list = m.items || [];
+  list.slice(0, MISSION_TILE_ITEMS).forEach(i => items.append(missionItemMini(m, i)));
+  if (list.length > MISSION_TILE_ITEMS) items.append(el('p', '+ ' + countText(list.length - MISSION_TILE_ITEMS, 'more item', 'more items'), 'mm-more'));
+  const cooldown = missionCooldownBlock(m);
+  let acts = null;
+  if (action) {
+    acts = el('div', undefined, 'm-actions mc3-acts');
+    acts.append(action);
+    acts.querySelectorAll('button').forEach(b => { if (!b.title) b.title = b.textContent; });
+  }
+  node.append(...[head, missionMetaLine(m), missionPayBox(m), items, cooldown, acts].filter(Boolean));
+  if (cooldown) node.classList.add('mq-cooling');
+  missionMarks(node, m);
+  return node;
+}
+// List view: one row per mission in fixed columns (the items column never moves with the length of the title).
+// A click opens the row below it (one at a time) with the items, the reward box and the buttons.
+function missionRow3(m) {
+  const key = String(m.id);
+  const row = el('div', undefined, `ml3 prio-${missionLevel(m)} cat-${missionCatKey(m)}`);
+  if (m.in_progress) row.classList.add('tracked');
+  const head = el('div', undefined, 'ml3-head');
+  head.tabIndex = 0;
+  head.setAttribute('role', 'button');
+  const main = el('div', undefined, 'ml3-main');
+  const title = el('strong', m.title, 'ml3-title');
+  title.title = m.title;
+  main.append(title, missionMetaLine(m));
+  const items = el('div', undefined, 'ml3-items');
+  const list = m.items || [];
+  list.slice(0, 2).forEach(i => {
+    const line = el('div', undefined, 'ml3-item');
+    const thumbNode = missionItemThumb(i);
+    thumbNode.className = 'thumb ml3-thumb';
+    const name = el('span', i.name, 'ml3-iname');
+    name.title = i.name;
+    line.append(thumbNode, name, el('b', '×' + amount(i.target), 'ml3-iqty'));
+    items.append(line);
+  });
+  if (list.length > 2) items.append(el('span', '+ ' + countText(list.length - 2, 'more item', 'more items'), 'ml3-more'));
+  const pay = el('div', undefined, 'ml3-pay');
+  const t = missionPayTotals(m);
+  if (t) {
+    if (t.akp) pay.append(el('strong', formatNumber(t.akp) + ' AKP', 'akp'));
+    if (t.auec) pay.append(el('strong', auecText(t.auec), 'gold'));
+  } else pay.append(el('span', '—', 'muted'));
+  const starBar = isRestock(m) ? null : markButtons(m);
+  const star = missionStarFrom(starBar, m) || el('span');
+  const caret = el('span', '▸', 'ml3-caret');
+  caret.setAttribute('aria-hidden', 'true');
+  head.append(el('span', undefined, 'ml3-bar'), main, items, pay, star, caret);
+  const body = el('div', undefined, 'ml3-body');
+  const inner = el('div', undefined, 'ml3-inner');
+  body.append(inner);
+  let built = false;
+  const build = () => {
+    if (built) return;
+    built = true;
+    const left = el('div', undefined, 'ml3-left');
+    if (m.description && !isRestock(m)) left.append(el('p', m.description, 'ml3-desc'));
+    left.append(missionDeliverBlock(m));
+    const right = el('div', undefined, 'ml3-right');
+    const panel = missionRewardPanel(m) || missionPayBox(m);
+    const acts = missionActionsBlock(m);
+    const deliver = generalDeliverButton(m);
+    if (deliver && acts) { const bar = acts.querySelector('.marks'); if (bar) bar.prepend(deliver); else acts.prepend(deliver); }
+    right.append(...[panel, missionCooldownBlock(m), acts || (deliver ? (() => { const a = el('div', undefined, 'm-actions mc-acts'); a.append(deliver); return a; })() : null)].filter(Boolean));
+    inner.append(el('div', undefined, 'ml3-grid'));
+    inner.firstChild.append(left, right);
+  };
+  const setOpen = open => {
+    if (open) {
+      build();
+      document.querySelectorAll('#missions-list .ml3.open').forEach(r => { if (r !== row) r.dispatchEvent(new CustomEvent('ml3close')); });
+      missionOpenRows.clear();
+      missionOpenRows.add(key);
+    } else missionOpenRows.delete(key);
+    row.classList.toggle('open', open);
+    head.setAttribute('aria-expanded', String(open));
+    caret.textContent = open ? '▾' : '▸';
+  };
+  row.addEventListener('ml3close', () => setOpen(false));
+  head.addEventListener('click', e => { if (!e.target.closest('button, a')) setOpen(!row.classList.contains('open')); });
+  head.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === head) { e.preventDefault(); setOpen(!row.classList.contains('open')); }
+  });
+  row.append(head, body);
+  setOpen(missionOpenRows.has(key));
+  return row;
+}
+function missionList3(list) {
+  const box = el('div', undefined, 'ml3-list');
+  box.append(...list.map(missionRow3));
+  return box;
 }
 // ---------- Missions window, list view: one row per mission; "Details" opens the same blocks as the card ----------
 const MISSION_LIST_COLS = [{ label: 'Mission' }, { label: 'Ends' }, { label: 'Progress' }, { label: 'Reward', cls: 'dt-num' },
@@ -4272,7 +4885,7 @@ function missionListRow(m) {
   const [ends, endsCls] = missionEnds(m);
   const pct = memberMissionProgress(m);
   let progress;
-  if (pct === null) progress = el('span', isIndividual(m) ? 'Not taken' : '—', 'muted');
+  if (pct === null) progress = missionIdleProgress(m);
   else {
     progress = el('div', undefined, 'dt-bar');
     const bar = el('progress');
@@ -4282,14 +4895,17 @@ function missionListRow(m) {
     progress.append(bar, el('span', pct + '%'));
   }
   const itemsAkp = missionItemsAkp(m);
+  const itemsAuec = missionItemsAuec(m);
   const akp = Number(m.reward_akp || 0);
   const auec = Number(m.reward_auec || 0);
   const bonus = [akp ? formatNumber(akp) + ' AKP' : '', auec ? auecText(auec) : ''].filter(Boolean).join(' + ');
-  const reward = dtTwo(el('strong', itemsAkp ? formatNumber(itemsAkp.total) + ' AKP' : '—', itemsAkp ? 'akp' : 'muted'),
-    bonus ? '+ ' + bonus + ' bonus' : '');
+  // AKP of the items first; their aUEC (aUEC-only items) go under it, or alone when there is no AKP at all.
+  const rewardMain = itemsAkp ? formatNumber(itemsAkp.total) + ' AKP' : itemsAuec ? auecText(itemsAuec.total) : '—';
+  const rewardSub = [itemsAkp && itemsAuec ? '+ ' + auecText(itemsAuec.total) + ' items' : '', bonus ? '+ ' + bonus + ' bonus' : ''].filter(Boolean).join(' ');
+  const reward = dtTwo(el('strong', rewardMain, itemsAkp ? 'akp' : itemsAuec ? 'gold' : 'muted'), rewardSub);
   const open = el('button', 'Details');
   open.setAttribute('aria-expanded', 'false');
-  const row = dtRow([dtCell(who, 'dt-main'), dtCell(el('span', ends, endsCls), 'dt-nowrap', m.ends_at ? dateText(m.ends_at) : ''),
+  const row = dtRow([dtCell(who, 'dt-main'), dtCell(el('span', ends, endsCls), 'dt-nowrap', m.ends_at && !hasNoDeadline(m) ? dateText(m.ends_at) : ''),
     dtCell(progress), dtCell(reward, 'dt-num'), dtCell(dtButtons(open), 'dt-end')], `prio-${level} mlist-row`);
   const sub = el('tr', undefined, 'dt-sub mlist-sub');
   const td = el('td');
@@ -4300,7 +4916,7 @@ function missionListRow(m) {
     if (built) return;
     built = true;
     const side = el('div', undefined, 'mlist-side');
-    side.append(...[missionRewardTiles(m), missionRuleTags(m)].filter(Boolean));
+    side.append(...[missionRewardTiles(m), missionRuleTags(m), missionCooldownBlock(m)].filter(Boolean));
     const main = el('div', undefined, 'mlist-main');
     main.append(...[missionNoteNode(m), missionItemsBlock(m)].filter(Boolean));
     const grid = el('div', undefined, 'mlist-detail');
@@ -4325,6 +4941,110 @@ let missionFilter = 'all';
 let missionsData = null; // the missions of the open window, as last loaded (cleared when it closes)
 // Draws the list from missionsData. The layout (cards or table) changes in the same moment as the content, so the
 // rows of one view never sit, for a moment, inside the columns of the other (that was the deformation).
+// ---------- Missions window: limit per member, rotation set, cooldowns (patches 22 and 23) ----------
+const missionSlots = el('div', undefined, 'mq-bar');
+missionSlots.hidden = true;
+(() => {
+  const bar = document.querySelector('#missions-dialog .mission-bar');
+  if (bar) bar.after(missionSlots);
+})();
+// The individual missions the member has in progress (the list only has missions they can still deliver).
+const missionActive = () => (missionsData || []).filter(m => isIndividual(m) ? !!m.take : !!m.in_progress).length;
+const missionAtCap = () => !!missionRulesInfo && Number(missionRulesInfo.max_active) > 0 && missionActive() >= Number(missionRulesInfo.max_active);
+// Why a mission cannot be taken now: { text, title } or null.
+function missionTakeLock(m) {
+  if (!isIndividual(m) || m.in_progress) return null;
+  const left = cooldownLeft(m);
+  if (left > 0) return { text: 'In cooldown', title: 'You can take it again in ' + cooldownText(left) };
+  if (missionAtCap()) {
+    return { text: `Limit reached (${missionActive()}/${missionRulesInfo.max_active})`, title: 'Finish or leave one of your active missions first' };
+  }
+  return null;
+}
+// The block that replaces the buttons while a repeatable mission is in cooldown; its time counts down by itself.
+function missionCooldownBlock(m) {
+  const left = cooldownLeft(m);
+  if (!isIndividual(m) || m.in_progress || left <= 0) return null;
+  const box = el('div', undefined, 'mq-cd');
+  box.append(el('span', `Completed ${countText(Number(m.completed_times) || 0, 'time', 'times')} · cooldown ${cooldownLabel(Number(m.cooldown_hours) || 0)}`, 'muted'));
+  const when = el('strong', 'Available in ' + cooldownText(left));
+  when.dataset.cdUntil = m.cooldown_until;
+  box.append(when);
+  setTimeout(startMissionCountdowns, 0); // once it is on the page (it is also used by the details window)
+  return box;
+}
+// "Not taken" / "In cooldown": the progress cell of an individual mission nobody is working on.
+function missionIdleProgress(m) {
+  const left = cooldownLeft(m);
+  if (isIndividual(m) && !m.in_progress && left > 0) {
+    const cell = el('span', 'Cooldown ' + cooldownText(left), 'muted');
+    cell.dataset.cdUntil = m.cooldown_until;
+    cell.dataset.cdPrefix = 'Cooldown ';
+    return cell;
+  }
+  return el('span', isIndividual(m) ? 'Not taken' : '—', 'muted');
+}
+let missionCdTimer = null;
+function tickMissionCountdowns() {
+  const nodes = [...document.querySelectorAll('[data-cd-until]')];
+  if (!nodes.length) { clearInterval(missionCdTimer); missionCdTimer = null; return; }
+  let over = false;
+  nodes.forEach(n => {
+    const dialog = n.closest('dialog');
+    if (dialog && !dialog.open) return; // a window that is closed does not need to move
+    const left = new Date(n.dataset.cdUntil) - Date.now();
+    if (left <= 0) { over = true; n.textContent = 'Available now'; delete n.dataset.cdUntil; }
+    else n.textContent = (n.dataset.cdPrefix === undefined ? 'Available in ' : n.dataset.cdPrefix) + cooldownText(left);
+  });
+  if (over && $('missions-dialog').open && missionsData) drawMissionsList(); // a cooldown ended: the mission can be taken again
+}
+function startMissionCountdowns() {
+  if (!missionCdTimer && document.querySelector('[data-cd-until]')) missionCdTimer = setInterval(tickMissionCountdowns, 1000);
+}
+// "Active missions 1 / 3 ▬▭▭" and "Set B now · next: Set C in 7 days"
+function drawMissionSlots() {
+  const r = missionRulesInfo;
+  missionSlots.replaceChildren();
+  const cap = r ? Number(r.max_active) : 0;
+  const rot = r && r.rotation;
+  if (!r || (!cap && !rot)) { missionSlots.hidden = true; return; }
+  missionSlots.hidden = false;
+  if (cap) {
+    const used = missionActive();
+    const box = el('div', undefined, 'mq-slots');
+    const count = el('b', `${used} / ${cap}`, used >= cap ? 'full' : '');
+    box.append(el('span', 'Active missions', 'muted'), count);
+    if (cap <= 10) {
+      const dots = el('span', undefined, 'mq-dots');
+      for (let i = 0; i < cap; i++) dots.append(el('i', null, i < used ? 'on' : ''));
+      box.append(dots);
+    }
+    box.title = 'Individual missions taken and general missions marked Following. Closed missions do not use a slot.';
+    missionSlots.append(box);
+  }
+  if (rot) {
+    const box = el('div', undefined, 'mq-slots');
+    box.append(el('span', 'Now', 'muted'), el('span', 'Set ' + rot.current, 'mq-set'),
+      el('span', `· next: Set ${rot.next} in ${rot.days_left} ${Number(rot.days_left) === 1 ? 'day' : 'days'}`, 'muted'));
+    missionSlots.append(box);
+  }
+}
+let missionRulesLoad = 0;
+// Asks the server for the rules (members and admins). It is not an error when patch 22 is not installed.
+async function loadMissionRules(code) {
+  const id = ++missionRulesLoad;
+  let info = null;
+  try {
+    const answer = await api.missionRules(code);
+    info = answer && typeof answer === 'object' ? answer : null;
+  } catch (err) { /* patch 22 is not installed, or the request failed: nothing about the rules is shown */ }
+  if (id !== missionRulesLoad || code !== state.code) return;
+  missionRulesInfo = info;
+  drawMissionSlots();
+  if ($('missions-dialog').open && missionsData) drawMissionsList(); // the buttons say "Limit reached" when it is so
+  drawMissionExtras();
+  drawMissionRulesBox();
+}
 function drawMissionsList() {
   const box = $('missions-list');
   document.querySelectorAll('#mission-filter button').forEach(b => {
@@ -4333,12 +5053,20 @@ function drawMissionsList() {
   document.querySelectorAll('#mission-view button').forEach(b => {
     b.setAttribute('aria-pressed', String(b.dataset.mode === missionView));
   });
+  drawMissionSlots();
+  const kinds = $('mission-kind');
+  if (kinds) {
+    kinds.hidden = !missionCatsReady;
+    kinds.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.kind === missionKind)));
+  }
   if (!missionsData) return;
-  const shown = orderMissions(missionsData.filter(m => missionFilter === 'all' || m[missionFilter]));
+  const shown = orderMissions(missionsData.filter(m => (missionFilter === 'all' || m[missionFilter]) &&
+    (!missionKind || !missionCatsReady || m.category === missionKind)));
   box.classList.toggle('mission-rows', missionView === 'list');
   if (!shown.length) { box.replaceChildren(el('p', 'Nothing here yet', 'muted')); return; }
-  if (missionView === 'list') box.replaceChildren(dtTable(MISSION_LIST_COLS, shown.map(missionListRow), 'dt-mlist prio-stripes'));
+  if (missionView === 'list') box.replaceChildren(missionList3(shown));
   else box.replaceChildren(...shown.map(m => missionTile(m, { forMember: true })));
+  startMissionCountdowns();
 }
 // Cards / List and the filter: no request, only a short fade.
 function swapMissionsList() {
@@ -4357,6 +5085,7 @@ function renderMissions() {
     box.classList.toggle('mission-rows', missionView === 'list');
     box.replaceChildren(loadingNode());
   }
+  loadMissionRules(code);
   const pictures = vaultTotals.length ? null : Promise.resolve(fetchVault(code)).catch(() => null);
   Promise.all([api.getMissions(code), pictures]).then(([list]) => {
     if (id !== missionsLoad || code !== state.code) return;
@@ -4368,6 +5097,10 @@ function renderMissions() {
   });
 }
 let missionsLoad = 0;
+document.querySelectorAll('#mission-kind button').forEach(button => {
+  // Its own filter: one click shows only that type, a second click shows every type again.
+  button.onclick = () => { missionKind = missionKind === button.dataset.kind ? '' : button.dataset.kind; swapMissionsList(); };
+});
 document.querySelectorAll('#mission-filter button').forEach(button => {
   button.onclick = () => { missionFilter = button.dataset.filter; swapMissionsList(); };
 });
@@ -4523,10 +5256,12 @@ $('movements-close').onclick = () => $('movements-dialog').close();
 // of the server); the free places are filled with random running missions, chosen once per session so the page does
 // not change every time it is redrawn.
 let homeRandomIds = [];
-// Fixed missions, in this order: the ones you are working on, your favorites, and then the urgent ones (P1).
+// Fixed missions, in this order: the ones you are working on and your favorites.
 // What you marked is never pushed out by an urgent mission.
-const isFixedMission = m => m.in_progress || m.favorite || missionLevel(m) === 1;
-function homeMissions(missions, limit) {
+const isFixedMission = m => !!(m.in_progress || m.favorite);
+function homeMissions(allMissions, limit) {
+  // A mission in cooldown cannot be taken now: it is not suggested (unless the member marked it as favorite).
+  const missions = allMissions.filter(m => !(cooldownLeft(m) > 0 && !m.favorite));
   const marked = orderMissions(missions.filter(isFixedMission));
   const fixed = marked.slice(0, limit);
   const room = limit - fixed.length;
@@ -4534,12 +5269,11 @@ function homeMissions(missions, limit) {
   const rest = missions.filter(m => !isFixedMission(m));
   const running = rest.filter(m => m.phase === 'running' || m.phase === 'restock');
   const pool = running.length >= room ? running : rest;
-  // Keep the ones already chosen while they are still in the pool, then draw the rest. P2 goes before P3; inside a
-  // level the kept ones come first.
+  // Any mission can be drawn, whatever its priority. The ones already drawn stay while you are on the page (so a card
+  // does not jump when you press a button); going to another page and back draws them again.
   const picked = homeRandomIds.map(id => pool.find(m => m.id === id)).filter(Boolean);
   const extra = shuffled(pool.filter(m => !picked.includes(m)));
-  const chosen = picked.concat(extra).map((m, i) => ({ m, i }))
-    .sort((a, b) => (missionLevel(a.m) - missionLevel(b.m)) || (a.i - b.i)).map(x => x.m).slice(0, room);
+  const chosen = picked.concat(extra).slice(0, room);
   homeRandomIds = chosen.map(m => m.id);
   return fixed.concat(chosen);
 }
@@ -4551,6 +5285,155 @@ const shuffled = list => {
   }
   return copy;
 };
+// ---------- My Account: the big mission panel (v162, patch 25) ----------
+// Who goes in the big panel:
+//   1. One mission taken ("Working on it"): that one.
+//   2. Several taken: the one the member pinned with "Change"; if none (or it is no longer taken), the one that ends first.
+//   3. None taken: the mission with the best priority (P1, then P2, then P3) that ends first.
+// The pin is kept in the member's account (patch_25_home_pin.sql). Without the patch it is kept in this browser.
+const PATCH25 = 'Run patch_25_home_pin.sql in Supabase first.';
+const HOME_PIN_KEY = 'portal_home_pin';
+let homePinId = null;
+let homePinServer = true; // false: patch 25 is not installed, the pin lives in this browser
+let homeMissionsData = [];
+const localPin = () => { try { return localStorage.getItem(HOME_PIN_KEY); } catch (e) { return null; } };
+async function loadHomePin(code) {
+  if (!homePinServer) { homePinId = localPin(); return; }
+  try {
+    const v = await api.getHomePin(code);
+    homePinId = v == null || v === '' ? null : String(v);
+  } catch (err) {
+    if (missingFn(err)) homePinServer = false;
+    homePinId = localPin(); // the panel still works, with the rule by default or the browser pin
+  }
+}
+async function setHomePin(id) {
+  homePinId = id == null ? null : String(id);
+  drawHomeMissions(); // at once, without waiting for the server
+  try { localStorage.setItem(HOME_PIN_KEY, homePinId || ''); } catch (e) { /* ignore */ }
+  if (!homePinServer) return;
+  try {
+    await api.setHomePin(state.code, homePinId);
+  } catch (err) {
+    if (missingFn(err)) { homePinServer = false; $('status').textContent = 'Pinned in this browser only. ' + PATCH25; }
+    else $('status').textContent = 'Could not save the pinned mission: ' + err.message;
+  }
+}
+const missionEndMs = m => (m && m.ends_at && !hasNoDeadline(m) ? new Date(m.ends_at).getTime() : Infinity);
+const byEnd = (a, b) => missionEndMs(a) - missionEndMs(b);
+const isLiveMission = m => m.phase === 'running' || m.phase === 'restock';
+function homeHeroPick(missions) {
+  const taken = missions.filter(m => m.in_progress && isLiveMission(m)).sort(byEnd);
+  if (taken.length) return { hero: taken.find(m => String(m.id) === homePinId) || taken[0], taken };
+  const pool = missions.filter(m => isLiveMission(m) && !(cooldownLeft(m) > 0));
+  if (!pool.length) return { hero: null, taken };
+  const top = Math.min(...pool.map(missionLevel));
+  return { hero: pool.filter(m => missionLevel(m) === top).sort(byEnd)[0], taken };
+}
+const shortWhen = m => (m.phase === 'running' && m.ends_at && !hasNoDeadline(m) ? 'Ends in ' + timeLeft(m.ends_at) : missionNote(m) || '');
+// "Change": the list of the missions taken, to choose the one of the big panel.
+function homePinPicker(current, taken) {
+  const wrap = el('div', undefined, 'mh-pin');
+  const button = el('button', undefined, 'mh-pin-btn');
+  button.type = 'button';
+  button.setAttribute('aria-haspopup', 'true');
+  button.setAttribute('aria-expanded', 'false');
+  button.title = 'Choose the mission shown here';
+  button.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z"/></svg>';
+  button.append(document.createTextNode('Change mission'), el('span', String(taken.length), 'mh-pin-n'));
+  button.title = `You are working on ${taken.length} missions: choose the one shown here`;
+  const list = el('ul', undefined, 'mh-pin-list');
+  list.hidden = true;
+  taken.forEach(m => {
+    const li = el('li');
+    const opt = el('button', m.title, m === current ? 'on' : '');
+    opt.type = 'button';
+    opt.title = m.title;
+    opt.onclick = () => setHomePin(m.id);
+    li.append(opt);
+    list.append(li);
+  });
+  const toggle = open => { list.hidden = !open; button.setAttribute('aria-expanded', String(open)); };
+  button.onclick = () => toggle(list.hidden);
+  wrap.addEventListener('keydown', e => { if (e.key === 'Escape') { toggle(false); button.focus(); } });
+  wrap.addEventListener('focusout', e => { if (!wrap.contains(e.relatedTarget)) toggle(false); });
+  wrap.append(button, list);
+  return wrap;
+}
+function homeHero(m, taken) {
+  const node = el('article', undefined, `card mh-hero prio-${missionLevel(m)} cat-${missionCatKey(m)}`);
+  const top = el('div', undefined, 'mh-top');
+  if (m.in_progress) top.append(el('span', 'Working on it', 'mh-woi'));
+  top.append(prioChip(missionLevel(m)));
+  if (missionCatKey(m) === 'gather' || missionCatKey(m) === 'crafting') top.append(el('span', MISSION_CATS[m.category], 'mm-cat ' + m.category));
+  top.append(el('span', undefined, 'mh-gap'));
+  if (taken.length > 1) top.append(homePinPicker(m, taken));
+  else {
+    const when = el('span', shortWhen(m), 'mh-end' + (missionUrgent(m) ? ' mm-urgent' : ''));
+    when.title = missionNote(m) || '';
+    top.append(when);
+  }
+  const items = el('div', undefined, 'mm-items mh-items');
+  const list = m.items || [];
+  list.slice(0, 2).forEach(i => items.append(missionItemMini(m, i)));
+  if (list.length > 2) items.append(el('p', '+ ' + countText(list.length - 2, 'more item', 'more items'), 'mm-more'));
+  if (taken.length > 1) items.append(el('small', missionNote(m) || '', 'mh-note'));
+  // Deliver: the trade window of a general mission; an individual one opens its details (its Deliver lives there).
+  let go = m.in_progress ? generalDeliverButton(m) : null;
+  if (!go) {
+    go = el('button', m.in_progress ? 'Deliver' : 'Open mission', m.in_progress ? 'primary' : '');
+    go.type = 'button';
+    go.onclick = () => openMissionDetail(m);
+  }
+  go.classList.add('mh-go');
+  node.append(...[top, missionTitle(m), items, missionPayBox(m), go].filter(Boolean));
+  missionMarks(node, m);
+  return node;
+}
+// The small cards: title + priority, when it ends, the first item and what it pays.
+function homeMini(m) {
+  const node = el('article', undefined, `card mh-mini prio-${missionLevel(m)} cat-${missionCatKey(m)}`);
+  const head = el('div', undefined, 'mh-mhead');
+  head.append(missionTitle(m), prioChip(missionLevel(m)));
+  const meta = el('p', undefined, 'mh-meta');
+  const when = el('span', shortWhen(m), missionUrgent(m) ? 'mm-urgent' : '');
+  when.title = missionNote(m) || '';
+  meta.append(when);
+  if (m.in_progress) meta.append(' · ', el('span', 'Working on it', 'mh-tk'));
+  else if (m.favorite) meta.append(' · ', el('span', '★ Favorite', 'mh-fav'));
+  const row = el('div', undefined, 'mh-row');
+  const first = (m.items || [])[0];
+  const name = el('span', first ? first.name : '', 'mh-iname');
+  if (first) name.title = first.name;
+  row.append(name);
+  const t = missionPayTotals(m);
+  if (t && (t.akp || t.auec)) row.append(el('span', t.akp ? formatNumber(t.akp) + ' AKP' : auecText(t.auec), 'mh-pay' + (t.akp ? '' : ' gold')));
+  node.append(head, meta, row);
+  missionMarks(node, m);
+  return node;
+}
+function drawHomeMissions() {
+  const box = $('home-missions');
+  if (!box) return;
+  const missions = homeMissionsData || [];
+  const { hero, taken } = homeHeroPick(missions);
+  if (!hero) { box.replaceChildren(el('p', 'No active missions right now.', 'muted')); return; }
+  const rest = missions.filter(m => m !== hero);
+  const shown = homeMissions(rest, 6);
+  const hidden = rest.filter(isFixedMission).length - shown.filter(isFixedMission).length;
+  const minis = el('div', undefined, 'mh-minis');
+  minis.append(...shown.map(homeMini));
+  const wrap = el('div', undefined, 'mh-wrap');
+  wrap.append(homeHero(hero, taken), minis);
+  const nodes = [wrap];
+  if (hidden > 0) {
+    const more = el('button', `+ ${countText(hidden, 'more marked mission', 'more marked missions')} in All missions`, 'mission-more');
+    more.type = 'button';
+    more.dataset.view = 'missions';
+    nodes.push(more);
+  }
+  box.replaceChildren(...nodes);
+}
 // Title and description for a member's top Discord role. The texts live in org.js (ORG.roles).
 function roleInfo(rank) {
   const name = String(rank || '').trim();
@@ -4620,21 +5503,10 @@ function renderHome() {
     box.replaceChildren(...services.slice(0, 3).map(postCard));
     $('home-listings-box').hidden = !services.length;
   });
-  // 3 missions: the ones you marked ("Working on it" first, then favorites) stay fixed; chance fills the rest.
-  block('home-missions', () => api.getMissions(code), (box, missions) => {
-    const shown = homeMissions(missions, 3);
-    const hidden = missions.filter(isFixedMission).length - shown.filter(isFixedMission).length;
-    // Same size for the three: they live in their own grid, so the "more" button below does not stretch.
-    const tiles = el('div', undefined, 'mission-tiles');
-    tiles.append(...shown.map(m => missionTile(m, { tag: isFixedMission(m), compact: true })));
-    const nodes = shown.length ? [tiles] : [];
-    if (hidden > 0) {
-      const more = el('button', `+ ${countText(hidden, 'more priority or marked mission', 'more priority or marked missions')} in All missions`, 'mission-more');
-      more.type = 'button';
-      more.dataset.view = 'missions';
-      nodes.push(more);
-    }
-    box.replaceChildren(...(nodes.length ? nodes : [el('p', 'No active missions right now.', 'muted')]));
+  // The big panel (one mission) + 6 small cards: the ones you marked stay fixed; chance fills the rest.
+  block('home-missions', () => Promise.all([api.getMissions(code), loadHomePin(code)]), (box, [missions]) => {
+    homeMissionsData = missions;
+    drawHomeMissions();
   });
   block('home-movements', () => loadMovements(code), (box, list) => { movements = list; drawMovements(); });
   block('home-summary', () => Promise.all([api.getWallet(code), api.me(code)]), (box, [wallet, me]) => {
@@ -4685,6 +5557,140 @@ restockToggle.onclick = () => {
   const panel = $('admin_missions-panel');
   if (panel) panel.prepend(restockBox);
 })();
+// Admin > Missions: the rules of the missions (limit per member and rotation sets). Same look as the restock bar: one line
+// with a summary, and "Details" opens it (remembered in this browser).
+const missionRulesBox = el('section', undefined, 'card restock-box mq-rules');
+const missionRulesSummary = el('span', '', 'restock-sum muted');
+missionRulesSummary.setAttribute('aria-live', 'polite');
+const missionRulesToggle = el('button', 'Details', 'restock-toggle');
+missionRulesToggle.type = 'button';
+const missionRulesHead = el('p', undefined, 'restock-title');
+missionRulesHead.append(el('strong', 'Mission rules'), missionRulesSummary);
+const missionRulesBar = el('div', undefined, 'restock-bar');
+missionRulesBar.append(missionRulesHead, missionRulesToggle);
+const missionRulesBody = el('div', undefined, 'restock-body mq-rules-body');
+const mrLabel = (text, input) => { const l = el('label', text + ' '); l.append(input); return l; };
+const mrCap = el('input');
+Object.assign(mrCap, { type: 'number', min: 0, max: 20, step: 1, inputMode: 'numeric' });
+const mrCapSave = el('button', 'Save', 'primary');
+mrCapSave.type = 'button';
+const mrPeriod = el('select');
+[[3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '1 month (30 days)']].forEach(([v, t]) => mrPeriod.append(new Option(t, v)));
+const mrStart = el('input');
+mrStart.type = 'date';
+const mrOrder = el('select');
+[['AB', 'A → B'], ['ABC', 'A → B → C'], ['ABCD', 'A → B → C → D']].forEach(([v, t]) => mrOrder.append(new Option(t, v)));
+const mrRotSave = el('button', 'Save rotation', 'primary');
+mrRotSave.type = 'button';
+const mrSched = el('div', undefined, 'mq-sched');
+const mrCapCol = el('div', undefined, 'mq-rules-col');
+const mrCapRow = el('div', undefined, 'mq-row');
+mrCapRow.append(mrLabel('Max active missions per member', mrCap), mrCapSave);
+mrCapCol.append(el('strong', 'Missions per member'), mrCapRow,
+  el('p', 'Only individual missions in progress count. A mission in cooldown does not use a slot. Lowering the limit never cancels a mission in progress. 0 = no limit.', 'muted'));
+const mrRotCol = el('div', undefined, 'mq-rules-col');
+const mrRotRow = el('div', undefined, 'mq-row');
+mrRotRow.append(mrLabel('Each set lasts', mrPeriod), mrLabel('Starts on', mrStart), mrLabel('Order', mrOrder), mrRotSave);
+const mrRotNote = el('p', '', 'muted');
+mrRotCol.append(el('strong', 'Rotation sets'), mrRotRow, mrSched, mrRotNote);
+const mrGrid = el('div', undefined, 'mq-rules-grid');
+mrGrid.append(mrCapCol, mrRotCol);
+missionRulesBody.append(mrGrid);
+missionRulesBox.append(missionRulesBar, missionRulesBody);
+const missionRulesWanted = () => { try { return localStorage.getItem('portal_missionrules_open') === '1'; } catch (e) { return false; } };
+const setMissionRulesOpen = open => {
+  missionRulesBody.hidden = !open;
+  missionRulesToggle.setAttribute('aria-expanded', String(open));
+  missionRulesToggle.textContent = open ? 'Hide details ▴' : 'Details ▾';
+  missionRulesBox.classList.toggle('open', open);
+};
+setMissionRulesOpen(missionRulesWanted());
+missionRulesToggle.onclick = () => {
+  const open = missionRulesBody.hidden;
+  setMissionRulesOpen(open);
+  try { localStorage.setItem('portal_missionrules_open', open ? '1' : '0'); } catch (e) { /* ignore */ }
+};
+(() => {
+  const panel = $('admin_missions-panel');
+  if (panel) restockBox.after(missionRulesBox);
+})();
+// The periods of the rotation around today, calculated like the server does (dates in UTC).
+function missionSchedule(rot) {
+  const start = Date.parse(rot.start + 'T00:00:00Z');
+  const per = Number(rot.period_days) * 86400000;
+  const order = String(rot.order);
+  if (!Number.isFinite(start) || !per || !order) return [];
+  const idx = Math.max(0, Math.floor((Date.now() - start) / per));
+  const out = [];
+  for (let i = Math.max(0, idx - 1); i < idx + 5; i++) {
+    out.push({ now: i === idx,
+      text: new Date(start + i * per).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) + ' · Set ' + order[i % order.length] });
+  }
+  return out;
+}
+function drawMissionRulesBox() {
+  const r = missionRulesInfo;
+  if (!r) {
+    missionRulesSummary.textContent = ' · needs patch_22_mission_cap_cooldown.sql in Supabase';
+    missionRulesToggle.hidden = true;
+    missionRulesBody.hidden = true;
+    return;
+  }
+  missionRulesToggle.hidden = false;
+  setMissionRulesOpen(missionRulesWanted());
+  const cap = Number(r.max_active);
+  const rot = r.rotation;
+  const days = rot ? Number(rot.days_left) : 0;
+  missionRulesSummary.textContent = ' · ' + [cap ? `${cap} active ${cap === 1 ? 'mission' : 'missions'} per member` : 'no limit per member',
+    rot ? `rotation: Set ${rot.current} now, Set ${rot.next} in ${days} ${days === 1 ? 'day' : 'days'}` : ''].filter(Boolean).join(' · ');
+  if (document.activeElement !== mrCap) mrCap.value = String(cap);
+  mrRotRow.hidden = mrSched.hidden = !rot;
+  mrRotNote.textContent = rot ? 'A mission of a set is only shown to members while its set is the current one (they keep what they already took). Dates are UTC.'
+    : 'Rotation sets need patch_23_mission_sets.sql in Supabase.';
+  mrSched.replaceChildren();
+  if (rot) {
+    if (![...mrPeriod.options].some(o => Number(o.value) === Number(rot.period_days))) mrPeriod.append(new Option(rot.period_days + ' days', rot.period_days));
+    mrPeriod.value = String(rot.period_days);
+    mrOrder.value = rot.order;
+    if (!mrStart.matches(':focus')) mrStart.value = rot.start;
+    missionSchedule(rot).forEach(x => mrSched.append(el('span', x.text + (x.now ? ' (now)' : ''), x.now ? 'now' : '')));
+  }
+}
+mrCapSave.onclick = async () => {
+  const code = state.code;
+  const n = Number(mrCap.value);
+  if (mrCap.value === '' || !Number.isInteger(n) || n < 0 || n > 20) {
+    $('status').textContent = 'The limit must be a whole number from 0 (no limit) to 20.';
+    mrCap.focus();
+    return;
+  }
+  mrCapSave.disabled = true;
+  try {
+    await api.saveMissionRules(code, n);
+    if (code !== state.code) return;
+    $('status').textContent = 'Mission limit saved.';
+    await loadMissionRules(code);
+  } catch (err) {
+    if (code === state.code) $('status').textContent = missingFn(err) ? PATCH22 : 'Not saved: ' + err.message;
+  } finally {
+    mrCapSave.disabled = false;
+  }
+};
+mrRotSave.onclick = async () => {
+  const code = state.code;
+  if (!mrStart.value) { $('status').textContent = 'Choose the date the first set starts.'; mrStart.focus(); return; }
+  mrRotSave.disabled = true;
+  try {
+    await api.saveMissionRotation(code, { period: Number(mrPeriod.value), start: mrStart.value, order: mrOrder.value });
+    if (code !== state.code) return;
+    $('status').textContent = 'Rotation saved.';
+    await loadMissionRules(code);
+  } catch (err) {
+    if (code === state.code) $('status').textContent = missingFn(err) ? PATCH23 : 'Not saved: ' + err.message;
+  } finally {
+    mrRotSave.disabled = false;
+  }
+};
 let restockLoad = 0;
 async function renderRestockBox(code) {
   const id = ++restockLoad;
@@ -4814,8 +5820,11 @@ function missionItemOptions(select, selected) {
   // Disabled items stay available only in rows that already use them.
   const entries = missionOptions.filter(c => c.active || c.id === selected)
     .sort((a, b) => a.item_name.localeCompare(b.item_name));
+  // Patch 19: an item without an AKP price can be in a mission when it has an aUEC price (its aUEC is paid as an extra).
+  // One without any price cannot be delivered, so the server refuses it: it is marked here before it is chosen.
+  const priceNote = c => (hasPrice(c.akp_price) || !auecReady ? '' : catalogAuec.get(String(c.id)) ? ' · aUEC only' : ' · NO PRICE');
   select.replaceChildren(new Option('Choose an item', ''),
-    ...entries.map(c => new Option(`${c.item_name} (${c.category}, ${c.unit})`, c.id)));
+    ...entries.map(c => new Option(`${c.item_name} (${c.category}, ${c.unit})${priceNote(c)}`, c.id)));
   // Keep the saved choice even while the list is still loading.
   if (selected && !entries.some(c => c.id === selected)) select.append(new Option('Loading item…', selected));
   select.value = selected || '';
@@ -4842,7 +5851,8 @@ function addMissionLine(line) {
 }
 async function loadMissionItems(code) {
   try {
-    const entries = await loadAdminCatalog(code);
+    // The aUEC prices are asked too (one request with the item list), to mark the items that have no AKP price.
+    const [entries] = await Promise.all([loadAdminCatalog(code), loadAuecPrices(code)]);
     if (!entries || code !== state.code) return;
     missionOptions = entries;
     $('mission-lines').querySelectorAll('select').forEach(s => missionItemOptions(s, s.value));
@@ -4850,9 +5860,15 @@ async function loadMissionItems(code) {
     if (code === state.code) $('status').textContent = err.message;
   }
 }
+// The Gather / Crafting field of the mission form: only when patch 24 is installed.
+function drawMissionCatField() {
+  const wrap = $('mission-cat-wrap');
+  if (wrap) wrap.hidden = !missionCatsReady;
+}
 function resetMissionForm() {
   editingMission = null;
   $('mission-form').reset();
+  startNewMissionDates();
   $('mission-form-title').textContent = 'Add mission';
   drawAdminMissions();
   $('mission-lines').replaceChildren();
@@ -4860,11 +5876,14 @@ function resetMissionForm() {
   fillMissionSettings(null);
 }
 function editMissionEntry(m) {
-  editingMission = { id: m.id, version: m.version };
+  editingMission = { id: m.id, version: m.version, cd: Number(m.cooldown_hours) || 0, set: m.rotation_set || '', category: m.category || 'gather' };
   const f = $('mission-form').elements;
+  if (f.m_category) f.m_category.value = m.category === 'crafting' ? 'crafting' : 'gather';
   ['title', 'description', 'status'].forEach(k => { f[k].value = m[k]; });
   f.starts_at.value = toInput(m.starts_at);
-  f.ends_at.value = toInput(m.ends_at);
+  f.no_deadline.checked = hasNoDeadline(m);
+  f.ends_at.value = f.no_deadline.checked ? '' : toInput(m.ends_at);
+  drawDeadline();
   $('mission-lines').replaceChildren();
   m.items.forEach(addMissionLine);
   fillMissionSettings(m);
@@ -4884,10 +5903,13 @@ missionStatsNote.hidden = true;
   if (list) list.before(missionStatsNote);
 })();
 async function loadAdminMissions(code) {
-  const [missions, stats] = await Promise.all([
+  const [adminList, stats, cats] = await Promise.all([
     api.getAdminMissions(code),
     Promise.resolve(rpc(code, 'mission_stats')).then(rows => ({ rows }), error => ({ error })),
+    fetchMissionCats(code),
   ]);
+  const missions = withMissionCats(adminList || [], cats);
+  drawMissionCatField();
   if (code !== state.code) return missions;
   if (stats.error) {
     missionStatsReady = false;
@@ -5067,6 +6089,7 @@ async function openMissionReport(m) {
 document.querySelectorAll('[data-range]').forEach(button => {
   button.onclick = () => {
     const f = $('mission-form').elements;
+    if (f.no_deadline && button.closest('#mission-form')) { f.no_deadline.checked = false; drawDeadline(); } // a quick range gives it an end
     if (!f.starts_at.value) f.starts_at.value = toInput(new Date());
     const end = new Date(f.starts_at.value);
     if (button.dataset.range === 'week') end.setDate(end.getDate() + 7);
@@ -5087,15 +6110,20 @@ $('mission-form').addEventListener('submit', e => {
   const f = e.target.elements;
   const item = {
     title: f.title.value, description: f.description.value, status: f.status.value,
-    starts_at: fromInput(f.starts_at.value), ends_at: fromInput(f.ends_at.value),
+    starts_at: fromInput(f.starts_at.value), ends_at: f.no_deadline.checked ? NO_DEADLINE_ISO : fromInput(f.ends_at.value),
     items: [...$('mission-lines').children].map(row => ({
       item_id: row.querySelector('select').value, target: row.querySelector('input').value,
     })),
   };
   const settings = readMissionSettings();
   if (settings.error) { $('status').textContent = settings.error; return; }
-  if (!editingMission) editingMission = { id: crypto.randomUUID(), isNew: true };
+  const extras = readMissionExtras(editingMission || {});
+  if (extras.error) { $('status').textContent = extras.error; return; }
+  // Gather / Crafting (patch 24): sent only when it changed (a new mission is Gather unless Crafting is chosen).
+  const category = missionCatsReady && f.m_category ? f.m_category.value : null;
+  if (!editingMission) editingMission = { id: crypto.randomUUID(), isNew: true, category: 'gather' };
   const target = editingMission;
+  const categoryChanged = !!category && category !== (target.category || 'gather');
   // The mission first, then its type and reward (patch 06). A retry sends both again: saving the same
   // new mission twice is accepted by the server.
   saveEntry(e.target.querySelector('[type=submit]'), target, async d => {
@@ -5109,6 +6137,15 @@ $('mission-form').addEventListener('submit', e => {
           throw new Error('The mission was saved, but paying AKP and aUEC together needs patch_11_individual_both_rewards.sql in Supabase.');
         }
         throw err;
+      }
+    }
+    await saveMissionExtras(d.code, target.id, extras);
+    if (categoryChanged) {
+      try {
+        await api.saveMissionCategory(d.code, target.id, category);
+        target.category = category;
+      } catch (err) {
+        throw new Error('The mission was saved, but not its type (Gather / Crafting): ' + err.message);
       }
     }
   }, () => { if (editingMission === target) resetMissionForm(); }, 'Mission saved.');
@@ -6043,6 +7080,16 @@ async function openTrade(mode, itemId, opts = {}) {
       // The first tab that has something to offer.
       tradeGroup = (tradeTabs().find(t => tradePool(t[0]).length) || tradeTabs()[0])[0];
     }
+    // Deliver of a general mission: every item of the mission the Org takes now, already in the order.
+    if (mode === 'sell' && Array.isArray(opts.itemIds) && opts.itemIds.length) {
+      const ready = opts.itemIds.map(tradeItem).filter(i => i && tradePool(i.vault_group).some(p => p.id === i.id));
+      ready.forEach(i => { if (!tradeCart.some(c => c.id === i.id)) tradeCart.push({ id: i.id, qty: '' }); });
+      if (ready.length) tradeGroup = ready[0].vault_group;
+      if (ready.length < opts.itemIds.length) {
+        tradeNote(ready.length ? 'Some items of this mission cannot be added to the vault right now.'
+          : 'The items of this mission cannot be added to the vault right now.', true);
+      }
+    }
     if (mode === 'sell' && opts.takeId) chooseTradeMission(opts.takeId);
     // An item chosen from the vault or a mission: the order is what matters, so a phone starts on it.
     if (tradeCart.length && window.matchMedia('(max-width: 700px)').matches) tradePane = 'order';
@@ -6493,6 +7540,7 @@ function eventCard(x) {
   return node;
 }
 const eventImage = x => image(x.image_url, '', 'event-image');
+let lastRenderedView = null;
 function render() {
   const isMember = !!(state.user && state.user.is_member);
   // Events and Members are managed from Admin now; the old pages are gone.
@@ -6505,6 +7553,11 @@ function render() {
   // Visitors see the landing page; My Account is only for people who signed in.
   if (!state.user && state.view === 'home') state.view = 'landing';
   if (state.user && state.view === 'landing') state.view = 'home';
+  // Coming back to My Account draws its random missions again.
+  if (state.view !== lastRenderedView) {
+    if (state.view === 'home') homeRandomIds = [];
+    lastRenderedView = state.view;
+  }
   if (LEGACY_TABS[state.tab]) state.tab = LEGACY_TABS[state.tab];
   if (state.tab === 'custom' && !CUSTOM_SERVICE_ENABLED) state.tab = 'services';
   if ((ADMIN_TABS.includes(state.tab) || state.tab === 'publish') && !(state.user && state.user.is_admin)) {
@@ -6660,6 +7713,8 @@ $('logout').onclick = () => {
   if (state.code) api.logout(state.code).catch(() => { /* it expires by itself */ });
   state.code = state.user = null;
   catalogLoadedAt = 0; catalogLoading = null; catalogAuxReady = false;
+  missionRulesInfo = null;
+  listingImages = []; listingImagesAt = 0;
   portalSettingsAt = 0; portalSettingsLoading = null; holderOptionsAt = 0; userRefreshedAt = 0;
   auecPending = 0; auecPendingKnown = false;
   adminCatalog = [];
@@ -6730,6 +7785,22 @@ $('logout').onclick = () => {
 };
 $('search').addEventListener('input', applySearch);
 $('post-form').elements.catalog_id.addEventListener('change', updatePreview);
+  // Title (optional) and image (optional) of the new listing. The service image shows above; an own image replaces it.
+  {
+    const form = $('post-form');
+    const imageInput = form.elements.image_url;
+    const picker = listingImagePicker({ lazy: true });
+    const heading = el('strong', 'Image (optional)');
+    $('preview').after(heading, picker.node);
+    picker.node.addEventListener('change', () => { imageInput.value = picker.value; });
+    // The form is built when the page loads (no session yet): the uploaded images are asked when it is shown.
+    new MutationObserver(() => { if (!form.hidden) picker.refresh(); }).observe(form, { attributes: true, attributeFilter: ['hidden'] });
+    form.elements.catalog_id.addEventListener('change', () => {
+      const entry = catalog.find(c => String(c.id) === form.elements.catalog_id.value);
+      picker.set(picker.value, entry ? entry.image_url : '');
+    });
+    form.addEventListener('reset', () => setTimeout(() => { imageInput.value = ''; picker.set('', ''); }, 0));
+  }
 $('post-form').elements.type.addEventListener('change', loadCatalog);
 $('detail-close').onclick = () => $('detail').close();
 $('detail').addEventListener('close', () => { detailRequest = false; });
@@ -6908,6 +7979,18 @@ const auecText = n => formatNumber(n) + ' aUEC';
 // ---------- Missions: reward lines and the progress of an individual mission ----------
 // Under the title: the AKP the items pay (target x Add to Vault price, members see the prices) and the bonus.
 // A mission with neither shows nothing.
+// Patch 19: an item with NO AKP price but with an aUEC price can be part of a mission. Delivering it pays its aUEC value in
+// game (Admin > aUEC to pay), on top of the reward of the mission. It adds no AKP (nor to a "Proportional" split).
+// price_auec comes with every item of missions_list once patch_19_mission_items_auec.sql is installed.
+const isAuecOnly = i => !!i && !hasPrice(i.price) && hasPrice(i.price_auec) && Number(i.price_auec) > 0;
+function missionItemsAuec(m) {
+  const only = (m.items || []).filter(i => isAuecOnly(i) && Number(i.target) > 0);
+  if (!only.length) return null;
+  return { total: only.reduce((sum, i) => sum + lineAuec(i.target, i.price_auec), 0), count: only.length };
+}
+// "25 AKP per unit", "70 aUEC per SCU (paid in game)" or "No price set".
+const itemPriceText = i => (hasPrice(i.price) ? `${amount(i.price)} AKP per ${perUnit(i.unit)}`
+  : isAuecOnly(i) ? `${formatNumber(i.price_auec)} aUEC per ${perUnit(i.unit)} (paid in game)` : 'No price set');
 function missionItemsAkp(m) {
   const priced = (m.items || []).filter(i => hasPrice(i.price) && Number(i.target) > 0);
   if (!priced.length) return null;
@@ -6962,7 +8045,10 @@ function missionRewardPanel(m) {
   const auecBonus = Number(m.reward_auec || 0);
   const hasBonus = !!(akpBonus || auecBonus);
   const priced = items.filter(i => hasPrice(i.price) && Number(i.target) > 0);
-  if (!priced.length && !hasBonus) return null;
+  // Patch 19: the items with only an aUEC price pay that aUEC in game, as an extra.
+  const auecItems = items.filter(i => isAuecOnly(i) && Number(i.target) > 0);
+  const itemsAuec = auecItems.reduce((sum, i) => sum + lineAuec(i.target, i.price_auec), 0);
+  if (!priced.length && !hasBonus && !auecItems.length) return null;
 
   // What every priced item pays, what the member has earned and what is waiting for an admin.
   const lines = priced.map(i => {
@@ -6987,21 +8073,28 @@ function missionRewardPanel(m) {
   if (individual) {
     hero.append(el('small', m.repeatable ? 'Completing it pays, each time' : 'Completing it pays'));
     const totalAkp = itemsAkp + akpBonus;
+    const totalAuec = auecBonus + itemsAuec;
     if (totalAkp) num.append(el('span', formatNumber(totalAkp) + ' AKP', 'akp'));
-    if (totalAkp && auecBonus) num.append(el('span', '+', 'rw-plus'));
-    if (auecBonus) num.append(el('span', auecText(auecBonus), 'gold'));
+    if (totalAkp && totalAuec) num.append(el('span', '+', 'rw-plus'));
+    if (totalAuec) num.append(el('span', auecText(totalAuec), 'gold'));
     sub.textContent = [itemsAkp ? `${formatNumber(itemsAkp)} AKP from the items` : '', akpBonus ? `${formatNumber(akpBonus)} AKP bonus` : '',
-      auecBonus ? 'aUEC paid in game' : ''].filter(Boolean).join(' + ').replace(' + aUEC', ' · aUEC');
+      itemsAuec ? `${formatNumber(itemsAuec)} aUEC from the items` : '', auecBonus ? `${formatNumber(auecBonus)} aUEC bonus` : ''].filter(Boolean).join(' + ') +
+      (totalAuec ? ' · aUEC paid in game' : '');
   } else {
-    hero.append(el('small', itemsAkp ? 'Every approved delivery pays, up to' : (m.completed_at ? 'Completion bonus' : 'Completing the mission pays')));
+    const heroItems = itemsAkp || itemsAuec; // what the deliveries pay: AKP, aUEC (aUEC-only items) or both
+    hero.append(el('small', heroItems ? 'Every approved delivery pays, up to' : (m.completed_at ? 'Completion bonus' : 'Completing the mission pays')));
     if (itemsAkp) num.append(el('span', formatNumber(itemsAkp) + ' AKP', 'akp'));
-    else num.append(el('span', moneyText(akpBonus, auecBonus), 'akp'));
-    if (itemsAkp && hasBonus) {
+    if (itemsAkp && itemsAuec) num.append(el('span', '+', 'rw-plus'));
+    if (itemsAuec) num.append(el('span', auecText(itemsAuec), 'gold'));
+    if (!heroItems) num.append(el('span', moneyText(akpBonus, auecBonus), 'akp'));
+    if (heroItems && hasBonus) {
       const who = m.reward_mode === 'proportional' ? 'a pool, split by the AKP each contributor delivered' : 'for each contributor';
       sub.textContent = `${m.completed_at ? '✓ Bonus paid' : 'Plus the completion bonus'}: ${moneyText(akpBonus, auecBonus)} · ${who}` + (auecBonus ? ' · aUEC paid in game' : '');
-    } else if (!itemsAkp) {
+    } else if (!heroItems) {
       sub.textContent = (m.reward_mode === 'proportional' ? 'a pool, split by the AKP each contributor delivered' : 'for each contributor') +
         (m.completed_at ? ' · paid' : ', when every target is reached');
+    } else if (itemsAuec) {
+      sub.textContent = 'The aUEC of the aUEC-only items are paid in game, on top of the mission reward';
     }
   }
   hero.append(num);
@@ -7038,6 +8131,13 @@ function missionRewardPanel(m) {
     row.append(el('span', individual ? 'Items total' : 'All the items together'), el('span'), el('strong', formatNumber(itemsAkp) + ' AKP', 'akp rw-val'));
     body.append(row);
   }
+  auecItems.forEach(i => {
+    const row = el('div', undefined, 'rw-line');
+    row.append(el('span', i.name),
+      el('span', `${amount(i.target)} ${i.unit} × ${formatNumber(i.price_auec)} aUEC`, 'rw-calc muted'),
+      el('strong', auecText(lineAuec(i.target, i.price_auec)) + ' (paid in game)', 'gold rw-val'));
+    body.append(row);
+  });
   if (hasBonus) {
     const row = el('div', undefined, 'rw-line');
     const when = individual ? (m.repeatable ? 'each time you deliver everything' : 'once, when you deliver everything')
@@ -7049,10 +8149,10 @@ function missionRewardPanel(m) {
   if (individual) {
     const row = el('div', undefined, 'rw-line rw-sumrow');
     row.append(el('span', m.repeatable ? 'Total, each time' : 'Total'), el('span'),
-      el('strong', moneyText(itemsAkp + akpBonus, auecBonus), 'rw-val'));
+      el('strong', moneyText(itemsAkp + akpBonus, auecBonus + itemsAuec), 'rw-val'));
     body.append(row);
   }
-  if (priced.length < items.length) body.append(el('p', 'Items without a price are not counted.', 'muted rw-note'));
+  if (items.some(i => !hasPrice(i.price) && !isAuecOnly(i))) body.append(el('p', 'Items without a price are not counted.', 'muted rw-note'));
   how.append(body);
   box.append(how);
 
@@ -7075,7 +8175,7 @@ function individualGoalRow(m, i, forMember) {
   if (!m.take) {
     label.append(el('span', i.name), el('span', `${amount(i.target)} ${i.unit}` + (forMember === true ? '' : ' per member')));
     row.append(label);
-    if (forMember === true) row.append(el('small', (hasPrice(i.price) ? `${amount(i.price)} AKP per ${perUnit(i.unit)} · ` : '') +
+    if (forMember === true) row.append(el('small', (hasPrice(i.price) || isAuecOnly(i) ? itemPriceText(i) + ' · ' : '') +
       'Take the mission to start', 'muted'));
     return row;
   }
@@ -7091,7 +8191,7 @@ function individualGoalRow(m, i, forMember) {
   row.append(label, bar);
   if (forMember === true) {
     row.append(el('small', 'Your progress' + (pending ? ` · ${qtyText(pending, i.unit)} waiting for an admin` : '') +
-      (hasPrice(i.price) ? ` · ${amount(i.price)} AKP per ${perUnit(i.unit)}` : ''), 'muted'));
+      (hasPrice(i.price) || isAuecOnly(i) ? ' · ' + itemPriceText(i) : ''), 'muted'));
   }
   return row;
 }
@@ -7111,6 +8211,67 @@ function drawMissionSettings() {
   // Individual reward: an amount box works only while its currency is ticked.
   f.i_akp.disabled = !f.i_akp_on.checked;
   f.i_auec.disabled = !f.i_auec_on.checked;
+  drawMissionExtras();
+}
+// "No deadline": the end is not asked (the mission is saved with the end of 2099).
+function drawDeadline() {
+  const f = $('mission-form').elements;
+  const none = f.no_deadline.checked;
+  f.ends_at.disabled = none;
+  f.ends_at.required = !none;
+  $('mission-dl-note').textContent = none
+    ? 'It stays open until you close it.'
+    : 'When the date passes it shows as Ended for admins and is hidden from members. It is never deleted.';
+}
+// New mission: it starts now unless the admin chooses another time.
+function startNewMissionDates() {
+  const f = $('mission-form').elements;
+  if (!f.starts_at.value) f.starts_at.value = toInput(new Date());
+  drawDeadline();
+}
+// Cooldown (patch 22) and rotation set (patch 23): shown only when the server has them.
+function drawMissionExtras() {
+  const f = $('mission-form').elements;
+  const individual = f.m_kind.value === 'individual';
+  const rules = !!missionRulesInfo;
+  const rotation = !!(missionRulesInfo && missionRulesInfo.rotation);
+  $('mset-cooldown').hidden = !(rules && individual && f.i_repeatable.checked);
+  $('mset-set-wrap').hidden = !(rotation && individual);
+  $('mset-set-note').hidden = $('mset-set-wrap').hidden;
+  const n = Number(f.i_cd_n.value) || 0;
+  const hours = f.i_cd_u.value === 'd' ? n * 24 : n;
+  $('mset-cd-note').textContent = hours > 0
+    ? `A member can take it again ${cooldownLabel(hours)} after completing it.`
+    : 'No cooldown: a member can repeat it right away.';
+}
+// What to send to the server besides the settings: only what changed. { cooldown, set } (null = nothing) | { error }
+function readMissionExtras(target) {
+  const none = { cooldown: null, set: null };
+  const rules = missionRulesInfo;
+  if (!rules || $('mission-settings').disabled) return none;
+  const f = $('mission-form').elements;
+  const individual = f.m_kind.value === 'individual';
+  let cooldown = 0;
+  if (individual && f.i_repeatable.checked) {
+    const n = Number(f.i_cd_n.value || 0);
+    if (!Number.isInteger(n) || n < 0 || n > 999) return { error: 'The cooldown must be a whole number from 0 to 999.' };
+    cooldown = f.i_cd_u.value === 'd' ? n * 24 : n;
+    if (cooldown > 8760) return { error: 'The cooldown cannot be longer than a year (365 days).' };
+  }
+  const set = individual && rules.rotation ? f.i_set.value : '';
+  return {
+    cooldown: cooldown !== (Number(target.cd) || 0) ? cooldown : null,
+    set: rules.rotation && set !== (target.set || '') ? set : null,
+  };
+}
+async function saveMissionExtras(code, id, extras) {
+  try {
+    if (extras.cooldown !== null) await api.saveMissionCooldown(code, id, extras.cooldown);
+    if (extras.set !== null) await api.saveMissionSet(code, id, extras.set);
+  } catch (err) {
+    throw new Error('The mission was saved, but its ' + (extras.set !== null && extras.cooldown === null ? 'rotation set' : 'cooldown / set') + ' was not: ' +
+      (missingFn(err) ? PATCH22 + ' (the set needs patch 23)' : err.message));
+  }
 }
 function fillMissionSettings(m) {
   const f = msetForm();
@@ -7131,6 +8292,11 @@ function fillMissionSettings(m) {
   f.i_repeatable.checked = !!(m && m.repeatable);
   f.i_partial.checked = !!(m && m.partial);
   f.i_counts.checked = !(m && m.counts_for_general === false);
+  // Cooldown: shown in days when it is a whole number of days.
+  const hours = m ? Number(m.cooldown_hours) || 0 : 0;
+  f.i_cd_u.value = hours >= 24 && hours % 24 === 0 ? 'd' : 'h';
+  f.i_cd_n.value = String(f.i_cd_u.value === 'd' ? hours / 24 : hours);
+  f.i_set.value = m && m.rotation_set ? m.rotation_set : '';
   const radio = document.querySelector(`#mission-form input[name="m_priority"][value="${prioNumber(m && m.priority_level)}"]`);
   if (radio) radio.checked = true;
   // A completed general mission was already paid: its reward cannot change.
@@ -7180,6 +8346,9 @@ function readMissionSettings() {
   });
 });
 msetForm().g_reward.addEventListener('change', drawMissionSettings);
+['i_repeatable', 'i_cd_n', 'i_cd_u'].forEach(name => ['input', 'change'].forEach(ev => msetForm()[name].addEventListener(ev, drawMissionExtras)));
+msetForm().no_deadline.addEventListener('change', drawDeadline);
+drawDeadline();
 
 // ---------- Admin > Missions > Results: takes and rewards paid ----------
 function reportExtras(r) {
@@ -8909,6 +10078,7 @@ try {
     return { box, say };
   }
 
+  window.AzKzUploadBox = uploadBox; // the same upload box is used by the Shop listings editor
   // ---------- Events: the new image joins the selector ----------
   const eventSelect = eventForm.elements.image_url;
   const eventUpload = uploadBox('event', async (url, label) => {
@@ -9294,3 +10464,47 @@ try {
   }
 })();
 } catch (err) { console.error('[images]', err); }
+
+// ---------- Floating windows: a click or tap outside closes them ----------
+// Only a click that starts AND ends outside the window (dragging to select text does not close it). If something was
+// entered (an Add to Vault order, a form that was typed in), it asks first. The confirmation and the "one last step"
+// windows never close this way.
+(() => {
+  const SKIP = new Set(['confirm-dialog', 'handle-dialog']);
+  const outside = (d, e) => {
+    const r = d.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  const hasWork = d => {
+    if (d.id === 'trade-dialog') {
+      const notes = $('trade-form') && $('trade-form').elements.notes;
+      return tradeCart.length > 0 || !!(notes && notes.value.trim());
+    }
+    return d.dataset.dirty === '1';
+  };
+  let downOn = null;
+  document.addEventListener('pointerdown', e => {
+    const d = e.target;
+    downOn = d instanceof HTMLDialogElement && d.open && !SKIP.has(d.id) && outside(d, e) ? d : null;
+  }, true);
+  document.addEventListener('click', async e => {
+    const d = downOn;
+    downOn = null;
+    // A click from the keyboard has no pointer (e.detail 0): it never closes a window.
+    if (!d || e.target !== d || !d.open || e.detail === 0 || !outside(d, e)) return;
+    if (hasWork(d)) {
+      const what = d.id === 'trade-dialog' ? 'Close Add to Vault? The items you chose will be lost.'
+        : 'Close this window? What you entered will be lost.';
+      if (!await askConfirm(what)) return;
+    }
+    if (d.open) d.close();
+  }, true);
+  // What was typed in a window (searching does not count). Forgotten when the window closes.
+  document.addEventListener('input', e => {
+    const d = e.target && e.target.closest ? e.target.closest('dialog') : null;
+    if (d && e.target.matches('input:not([type=search]), textarea, select')) d.dataset.dirty = '1';
+  }, true);
+  document.addEventListener('close', e => {
+    if (e.target instanceof HTMLDialogElement) delete e.target.dataset.dirty;
+  }, true);
+})();

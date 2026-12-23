@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AzKz Portal</title>
-  <link rel="stylesheet" href="styles.css?v=135">
+  <link rel="stylesheet" href="styles.css?v=147">
+  <script src="holo-toggle.js?v=1"></script>
 </head>
 <body>
 <div class="backdrop" aria-hidden="true">
@@ -72,6 +73,8 @@
         <p class="brand-tools-group" role="presentation">Economy</p>
         <a role="menuitem" class="brand-tool" href="https://uexcorp.space/" target="_blank" rel="noopener noreferrer"><span>UEX Corp ↗</span><small>Prices, trade routes, refineries</small></a>
         <a role="menuitem" class="brand-tool" href="https://sc-trade.tools/" target="_blank" rel="noopener noreferrer"><span>SC Trade Tools ↗</span><small>Trade routes and item finder</small></a>
+        <p class="brand-tools-group" role="presentation">Mining</p>
+        <a role="menuitem" class="brand-tool" href="https://strata.celd.space/" target="_blank" rel="noopener noreferrer"><span>Strata ↗</span><small>Ore finder, refineries, crafting blueprints</small></a>
         <p class="brand-tools-group" role="presentation">Ships</p>
         <a role="menuitem" class="brand-tool" href="https://www.spviewer.eu/" target="_blank" rel="noopener noreferrer"><span>SPViewer ↗</span><small>Ship performance and comparison</small></a>
         <a role="menuitem" class="brand-tool" href="https://erkul.games/" target="_blank" rel="noopener noreferrer"><span>Erkul ↗</span><small>DPS calculator and loadouts</small></a>
@@ -120,7 +123,7 @@
           <ol id="join-steps" class="steps"></ol>
         </div>
       </div>
-      <div class="home-duo">
+      <div class="home-duo home-stacked">
         <div id="home-missions-box" hidden>
           <div class="section-head"><h2>Missions</h2>
             <span><button data-view="shop" data-tab="admin_missions" data-admin hidden>Manage</button>
@@ -353,14 +356,17 @@
             <button type="button" data-range="week">1 week</button>
             <button type="button" data-range="month">1 month</button>
           </div>
+          <label class="check"><input type="checkbox" name="no_deadline" checked> No deadline (it stays open until you close it)</label>
+          <p class="muted" id="mission-dl-note"></p>
           <p>Requested items</p>
           <div id="mission-lines"></div>
           <button type="button" id="mission-add-line">+ Add item</button>
           <label>Status <select name="status"><option value="active">Active</option><option value="closed">Closed (hidden from members)</option></select></label>
+          <label id="mission-cat-wrap" hidden>Type <select name="m_category"><option value="gather">Gather</option><option value="crafting">Crafting</option></select></label>
           <fieldset class="mset prio-set" id="mission-priority-box">
             <legend>Priority</legend>
             <div id="mission-priority" class="prio-seg" role="radiogroup" aria-label="Mission priority"></div>
-            <p class="muted">P1 is shown first and always in My Account.</p>
+            <p class="muted">P1 is shown first in the Missions window.</p>
           </fieldset>
           <fieldset class="mset" id="mission-settings">
             <legend>Type and bonus rewards</legend>
@@ -395,6 +401,16 @@
                 </div>
               </div>
               <label class="check"><input type="checkbox" name="i_repeatable"> Repeatable (a member can complete it again)</label>
+              <div id="mset-cooldown" hidden>
+                <label>Cooldown after each completion
+                  <span class="mset-cd"><input name="i_cd_n" type="number" min="0" max="999" step="1" value="0" inputmode="numeric" aria-label="Cooldown amount"><select name="i_cd_u" aria-label="Cooldown unit"><option value="h">hours</option><option value="d">days</option></select></span>
+                </label>
+                <p class="muted" id="mset-cd-note"></p>
+              </div>
+              <label id="mset-set-wrap" hidden>Rotation set
+                <select name="i_set"><option value="">Always visible</option><option value="A">Set A</option><option value="B">Set B</option><option value="C">Set C</option><option value="D">Set D</option></select>
+              </label>
+              <p class="muted" id="mset-set-note" hidden>Members only see it while its set is the current one. A mission a member already took stays until they finish it.</p>
               <label class="check"><input type="checkbox" name="i_partial"> Accept partial deliveries</label>
               <label class="check"><input type="checkbox" name="i_counts" checked> Deliveries also count for general missions</label>
               <p class="muted">Members take it and deliver with Add to Vault. The bonus is paid when every item is complete.</p>
@@ -463,6 +479,8 @@
       <form id="post-form" class="card" hidden>
                   <input type="hidden" name="type" value="service">
         <label><span id="catalog-label">Item name</span> <select name="catalog_id" required></select></label>
+        <label>Title <input name="title" maxlength="60" autocomplete="off" placeholder="Optional: leave empty to use the service name"></label>
+        <input type="hidden" name="image_url" value="">
         <div id="preview" class="preview" aria-live="polite"><p class="muted">Choose an option to see its image</p></div>
         <label>Description <textarea name="description" maxlength="500" rows="3" required></textarea></label>
         <label>Price in AKP <input name="price" type="number" min="1" step="1" placeholder="Optional if there is an aUEC price"></label>
@@ -472,7 +490,7 @@
       </form>
     </section>
     </main>
-  <footer><a href="https://robertsspaceindustries.com/" target="_blank" rel="noopener noreferrer">Star Citizen official site ↗</a> <button id="motion-toggle">Pause background</button></footer>
+  <footer><a href="https://robertsspaceindustries.com/" target="_blank" rel="noopener noreferrer">Star Citizen official site ↗</a> <label class="wb-switch holo-switch"><input type="checkbox" role="switch" id="holo-toggle"><span class="wb-track" aria-hidden="true"></span><span>Holo style</span></label> <button id="motion-toggle">Pause background</button></footer>
 </div>
 <dialog id="wallet-dialog" aria-labelledby="wallet-title">
   <div class="dlg-head"><h3 id="wallet-title">Wallet</h3><button id="wallet-close" type="button" aria-label="Close">✕</button></div>
@@ -525,6 +543,10 @@
           <button data-filter="all" aria-pressed="true">All</button>
           <button data-filter="in_progress">Following</button>
           <button data-filter="favorite">Favorites</button>
+        </div>
+        <div class="pills mission-kind" id="mission-kind" role="group" aria-label="Mission type (none selected = all)" hidden>
+          <button type="button" data-kind="gather" aria-pressed="false" title="Only Gather missions. Click again to show all.">Gather</button>
+          <button type="button" data-kind="crafting" aria-pressed="false" title="Only Crafting missions. Click again to show all.">Crafting</button>
         </div>
         <div class="pills" id="mission-view" role="group" aria-label="View">
           <button type="button" data-mode="cards" aria-pressed="true">▦ Cards</button>
@@ -595,7 +617,7 @@
 </dialog>
 <script src="config.js?v=88"></script>
 <script src="org.js?v=90"></script>
-<script src="app.js?v=155"></script>
-<script src="ui.js?v=11"></script>
+<script src="app.js?v=164"></script>
+<script src="ui.js?v=12"></script>
 </body>
 </html>

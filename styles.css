@@ -5792,3 +5792,726 @@ button.mtag.more[aria-expanded="true"] {
     transition: none;
   }
 }
+
+/* ======================================================================
+   Shop listings: the editor of a service (title, description, prices, image) and the image picker
+   ====================================================================== */
+.pe {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.pe-fields,
+.pe-side,
+.lip {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+.pe-fields label {
+  display: grid;
+  gap: 3px;
+}
+.pe input,
+.pe textarea,
+.pe select,
+.lip select {
+  width: 100%;
+  min-width: 0;
+}
+.pe textarea {
+  resize: vertical;
+}
+.pe-two {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.lip-preview {
+  max-width: 190px;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .03);
+}
+.lip-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.lip .img-upload {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+.pe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  grid-column: 1 / -1;
+  margin-top: 10px;
+}
+.pe-msg {
+  margin: 0;
+  font-size: .85rem;
+}
+#post-form .lip {
+  margin-bottom: 6px;
+}
+@media (max-width: 700px) {
+  .pe {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.lip-up > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: .9rem;
+}
+.lip-up > .img-upload {
+  margin-top: 8px;
+}
+.lip-up .img-upload > strong {
+  display: none;
+}
+.lip-preview {
+  max-width: 150px;
+}
+/* Shop listings on a phone: the Type column goes away so the table (and the editor under a row) fits the screen */
+@media (max-width: 700px) {
+  .dt-listings .dt th:nth-child(2),
+  .dt-listings .dt td:nth-child(2) {
+    display: none;
+  }
+  .dt-listings .dt-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+
+/* ======================================================================
+   Missions: limit per member, rotation sets, cooldown, "No deadline" (patches 22 and 23)
+   ====================================================================== */
+/* The bar of the member window: slots used and the set that is current */
+.mq-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.mq-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.mq-slots b {
+  color: var(--akp);
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+.mq-slots b.full {
+  color: #ff8f6b;
+}
+.mq-dots {
+  display: flex;
+  gap: 4px;
+}
+.mq-dots i {
+  width: 22px;
+  height: 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #0b1424;
+}
+.mq-dots i.on {
+  border-color: var(--akp);
+  background: var(--akp);
+}
+.mq-set,
+.mission-mark.mq-set {
+  display: inline-block;
+  padding: 1px 9px;
+  border: 1px solid rgba(77, 227, 240, .55);
+  border-radius: 999px;
+  color: var(--akp);
+  font-size: .76rem;
+  font-weight: 700;
+}
+/* A repeatable mission in cooldown */
+.mission-tile.mq-cooling {
+  opacity: .82;
+}
+.mq-cd {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid rgba(240, 179, 35, .45);
+  border-radius: 12px;
+  background: rgba(240, 179, 35, .06);
+}
+.mq-cd strong {
+  color: #f0b323;
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+.mq-locked {
+  opacity: .6;
+  cursor: not-allowed;
+}
+/* Admin > Missions: the rules bar (same look as the restock bar) */
+.mq-rules-body .mq-rules-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr);
+  gap: 18px 28px;
+  align-items: start;
+}
+.mq-rules-col {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.mq-rules-body .mq-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 14px;
+}
+.mq-rules-body .mq-row label {
+  margin: 0;
+}
+.mq-rules-body input[type="number"] {
+  width: 6rem;
+}
+.mq-sched {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mq-sched span {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: .82rem;
+}
+.mq-sched span.now {
+  border-color: var(--akp);
+  color: var(--akp);
+  font-weight: 700;
+}
+@media (max-width: 760px) {
+  .mq-rules-body .mq-rules-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* The mission form: the cooldown of a repeatable mission */
+#mset-cooldown {
+  margin-top: 8px;
+}
+.mset-cd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+#mission-form .mset-cd input,
+#mission-form .mset-cd select {
+  flex: none;
+  display: inline-block;
+  width: 7rem;
+  margin: 0;
+}
+/* The missions table of Admin scrolls by itself (as high as the screen allows), its header stays on top */
+#admin-missions-list .dt-wrap.dt-scroll {
+  max-height: max(300px, calc(100vh - 330px));
+}
+/* ===== My Account: missions use the whole width (2 columns, 6 missions); the events go under them ===== */
+.home-duo.home-stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+#home-missions .mission-tiles {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 760px) {
+  #home-missions .mission-tiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* ===== Gather / Crafting ===== */
+.mission-mark.mk-crafting {
+  border-color: rgba(190, 140, 255, .6);
+  color: #c8a6ff;
+}
+.mission-mark.mk-gather {
+  border-color: rgba(76, 215, 138, .55);
+  color: #4cd78a;
+}
+.dt-chip.cat-crafting { color: #c8a6ff; border-color: rgba(190, 140, 255, .55); }
+.dt-chip.cat-gather { color: #4cd78a; border-color: rgba(76, 215, 138, .45); }
+/* the type filter of the Missions window: its own small group; it wraps under the others on a phone */
+.mission-bar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+#mission-kind button {
+  padding: 6px 14px;
+  font-size: .86rem;
+}
+
+/* ======================================================================
+   Missions window v161: cards with a colour strip (category) and a glow (priority); list with fixed columns
+   ====================================================================== */
+.mc3, .ml3, .mc3-detail { --mc-cat: var(--akp); --mc-glow: transparent; }
+.cat-gather { --mc-cat: #4cd78a; }
+.cat-crafting { --mc-cat: #b48cff; }
+.cat-restock { --mc-cat: #f0b323; }
+.mc3.prio-1, .ml3.prio-1, .mc3-detail.prio-1 { --mc-glow: rgba(240, 179, 35, .16); }
+.mc3.prio-2, .ml3.prio-2, .mc3-detail.prio-2 { --mc-glow: rgba(200, 206, 214, .13); }
+.mc3.prio-3, .ml3.prio-3, .mc3-detail.prio-3 { --mc-glow: rgba(77, 227, 240, .11); }
+/* Card */
+.mission-tile.mc3 {
+  position: relative;
+  overflow: hidden;
+  gap: 10px;
+  padding: 18px 16px 14px;
+  border-radius: 18px;
+  background-image: linear-gradient(180deg, var(--mc-glow), transparent 110px);
+  transition: border-color .15s, transform .15s;
+}
+.mission-tile.mc3::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+  background: linear-gradient(90deg, var(--mc-cat), color-mix(in srgb, var(--mc-cat) 55%, #000));
+}
+.mission-tile.mc3:hover { transform: translateY(-2px); }
+.mission-tile.mc3.tracked { border-color: rgba(77, 227, 240, .55); }
+.mc3-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.mc3-head .m-title { flex: 1 1 auto; min-width: 0; }
+.mc3 .m-open {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.3;
+  min-height: 2.6em;
+  font-size: 1.02rem;
+}
+.mm-star {
+  flex: none;
+  min-height: 0;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.mm-star:hover, .mm-star.on { color: #f0b323; }
+.mm-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--muted); font-size: .8rem; }
+.mm-dot { opacity: .5; font-style: normal; }
+.mm-prio { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; }
+.mm-prio.p1 { color: #f0b323; }
+.mm-prio.p2 { color: #dcdfe3; }
+.mm-prio.p3 { color: #8defff; }
+.mm-cat.gather { color: #4cd78a; }
+.mm-cat.crafting { color: #c8a6ff; }
+.mm-on { color: var(--akp); font-weight: 700; }
+.mm-urgent { color: #f0b323; font-weight: 700; }
+/* The reward box (small version of the one in the details window) */
+.mpay {
+  padding: 8px 10px;
+  border: 1px solid rgba(77, 227, 240, .45);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(77, 227, 240, .1), rgba(240, 179, 35, .07));
+  text-align: center;
+}
+.mpay small { display: block; color: var(--muted); font-size: .76rem; }
+.mpay-v { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 8px; font-size: 1.15rem; font-weight: 800; line-height: 1.3; }
+.mpay-plus { color: var(--muted); font-size: .9rem; font-weight: 400; }
+.mpay .mpay-extra { color: #f0b323; }
+.mm-items { display: grid; gap: 6px; }
+.mm-item { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; font-size: .9rem; }
+.thumb.mm-thumb { width: 30px; height: 30px; border-radius: 8px; font-size: .62rem; }
+.mm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-qty { color: var(--akp); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mm-item progress { grid-column: 2 / -1; width: 100%; height: 4px; margin: 0; }
+.mm-item.done .mm-qty { color: #67dc9a; }
+.mm-more { margin: 0 0 0 40px; color: var(--muted); font-size: .82rem; }
+.mc3-acts { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+/* Details window: strip, glow and the items written out */
+.mc3-detail { position: relative; }
+.mission-detail.mc3-detail::before {
+  content: "";
+  display: block;
+  height: 4px;
+  margin: 0 0 12px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--mc-cat), color-mix(in srgb, var(--mc-cat) 55%, #000));
+}
+.md-list { display: grid; gap: 0; margin-top: 4px; }
+.md-label { margin: 6px 0 2px; color: var(--muted); font-size: .7rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.md-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.md-label + .md-row { border-top: 0; }
+.thumb.md-thumb { width: 38px; height: 38px; border-radius: 9px; font-size: .7rem; }
+.md-info { display: grid; min-width: 0; }
+.md-info strong { overflow-wrap: anywhere; }
+.md-info small { color: var(--muted); font-size: .78rem; }
+.md-qty { color: var(--akp); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.md-row progress { grid-column: 2 / -1; width: 100%; height: 5px; margin: 0; }
+.md-row.done .md-qty { color: #67dc9a; }
+/* List */
+.ml3-list { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); overflow: hidden; }
+.ml3 { border-top: 1px solid var(--line); }
+.ml3:first-child { border-top: 0; }
+.ml3-head {
+  display: grid;
+  grid-template-columns: 4px minmax(0, 1fr) 15rem 10.5rem 28px 14px;
+  gap: 14px;
+  align-items: center;
+  min-height: 62px;
+  padding: 8px 14px 8px 0;
+  cursor: pointer;
+}
+.ml3-head:hover { background: rgba(255, 255, 255, .03); }
+.ml3-head:focus-visible { outline: 2px solid var(--akp); outline-offset: -2px; }
+.ml3-bar { align-self: stretch; background: var(--mc-cat); border-radius: 0 3px 3px 0; }
+.ml3-main { display: grid; gap: 2px; min-width: 0; }
+.ml3-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml3.tracked .ml3-title { color: var(--akp); }
+.ml3-items { display: grid; gap: 3px; min-width: 0; justify-items: start; }
+.ml3-item { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 7px; align-items: center; width: 100%; font-size: .84rem; }
+.thumb.ml3-thumb { width: 20px; height: 20px; border-radius: 50%; font-size: .5rem; }
+.ml3-iname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml3-iqty { color: var(--akp); font-variant-numeric: tabular-nums; }
+.ml3-more { padding-left: 27px; color: var(--muted); font-size: .78rem; }
+.ml3-pay { display: grid; justify-items: end; gap: 0; font-size: .9rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ml3-caret { color: var(--muted); font-size: .8rem; }
+.ml3-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s ease; }
+.ml3.open .ml3-body { grid-template-rows: 1fr; }
+.ml3-inner { overflow: hidden; min-height: 0; }
+.ml3.open { background-image: linear-gradient(180deg, var(--mc-glow), transparent 160px); }
+.ml3.open .ml3-head { background: rgba(255, 255, 255, .03); }
+.ml3-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; padding: 6px 18px 18px 18px; }
+.ml3-desc { margin: 0 0 6px; color: var(--text); font-size: .92rem; white-space: pre-line; }
+.ml3-right { display: grid; gap: 10px; align-content: start; }
+.ml3-right .m-actions { margin: 0; padding: 0; }
+.ml3-right .m-actions .marks { flex-wrap: wrap; }
+.ml3-right .m-actions .marks button { flex: 1 1 auto; }
+@media (prefers-reduced-motion: reduce) {
+  .ml3-body, .mission-tile.mc3 { transition: none; }
+}
+@media (max-width: 860px) {
+  .ml3-head { grid-template-columns: 4px minmax(0, 1fr) 9rem 28px 14px; }
+  .ml3-items { display: none; }
+  .ml3-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .ml3-head { grid-template-columns: 4px minmax(0, 1fr) 28px 14px; }
+  .ml3-pay { display: none; }
+}
+.mpay-v .gold, .ml3-pay .gold { color: #f0b323; }
+.mm-item progress, .md-row progress { appearance: none; border: 0; border-radius: 999px; overflow: hidden; background: #0b1424; }
+.mm-item progress::-webkit-progress-bar, .md-row progress::-webkit-progress-bar { background: #0b1424; }
+.mm-item progress::-webkit-progress-value, .md-row progress::-webkit-progress-value { background: var(--akp); }
+.mm-item progress::-moz-progress-bar, .md-row progress::-moz-progress-bar { background: var(--akp); }
+.mm-item.done progress::-webkit-progress-value, .md-row.done progress::-webkit-progress-value { background: #67dc9a; }
+
+/* ======================================================================
+   My Account v162: one big mission panel + 6 small cards
+   Strip = category (Gather green, Crafting violet). Glow / edge = priority (P1 gold, P2 silver, P3 cyan).
+   ====================================================================== */
+.mh-hero, .mh-mini { --mh-e: var(--line); --mh-g: transparent; }
+.mh-hero.prio-1, .mh-mini.prio-1 { --mh-e: rgba(232, 180, 41, .55); --mh-g: rgba(240, 179, 35, .18); }
+.mh-hero.prio-2, .mh-mini.prio-2 { --mh-e: rgba(190, 196, 204, .38); --mh-g: rgba(200, 206, 214, .13); }
+.mh-hero.prio-3, .mh-mini.prio-3 { --mh-e: rgba(77, 227, 240, .32); --mh-g: rgba(77, 227, 240, .10); }
+.mh-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 12px; align-items: stretch; }
+.mh-minis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-content: start; }
+.mh-hero { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 18px 16px 14px; min-width: 0; cursor: pointer;
+  border: 1px solid var(--mh-e); border-radius: 16px; background: radial-gradient(130% 100% at 0 0, var(--mh-g), transparent 65%), var(--panel); }
+.mh-hero::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; border-radius: 16px 16px 0 0; background: var(--mc-cat, var(--akp)); }
+.mh-hero.tracked { border-color: rgba(77, 227, 240, .55); }
+.mh-top { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
+.mh-gap { flex: 1; }
+.mh-woi { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--akp); color: #07101c; font-size: .72rem; font-weight: 700; }
+.mh-end { color: #f4dd8c; font-size: .8rem; white-space: nowrap; }
+.mh-hero .m-title { font-size: 1.15rem; }
+.mh-hero .m-open { white-space: normal; overflow-wrap: anywhere; }
+.mh-note { color: var(--muted); font-size: .8rem; }
+.mh-hero .mpay { margin: 0; }
+.mh-go { margin-top: auto; width: 100%; }
+.mh-pin { position: relative; }
+.mh-pin-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; font-size: .8rem; border-radius: 8px; }
+.mh-pin-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: min(280px, 80vw); margin: 0; padding: 6px; list-style: none;
+  background: rgba(18, 28, 44, 0.97); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .55); }
+.mh-pin-list button { display: block; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: none; color: inherit; text-align: left;
+  font: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-pin-list button:hover, .mh-pin-list button:focus-visible, .mh-pin-list button.on { background: rgba(77, 227, 240, .12); color: var(--akp); }
+.mh-mini { display: grid; gap: 2px; padding: 10px 12px; min-width: 0; cursor: pointer; border: 1px solid var(--mh-e);
+  border-left: 3px solid var(--mc-cat, var(--akp)); border-radius: 12px; background: var(--panel); }
+.mh-mini.tracked { box-shadow: inset 0 0 0 1px rgba(77, 227, 240, .4); }
+.mh-mhead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mh-mhead .m-title { flex: 1 1 auto; font-size: .95rem; }
+.mh-mhead .pchip { flex: none; }
+.mh-meta { margin: 0 0 4px; color: var(--muted); font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-tk { color: var(--akp); font-weight: 700; }
+.mh-fav { color: #f4dd8c; }
+.mh-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mh-iname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-pay { flex: none; padding: 1px 9px; border: 1px solid rgba(77, 227, 240, .3); border-radius: 8px; background: rgba(77, 227, 240, .06); color: var(--akp); font-weight: 700; }
+.mh-pay.gold { color: #f0b323; border-color: rgba(240, 179, 35, .35); }
+@media (max-width: 1000px) { .mh-wrap { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .mh-minis { grid-template-columns: minmax(0, 1fr); } }
+/* v162: the category strip and the priority edge win over the generic .card / .tracked borders */
+#home-missions .card.mh-mini { padding: 10px 12px; gap: 2px; border-color: var(--mh-e); border-left: 3px solid var(--mc-cat, var(--akp)); }
+#home-missions .card.mh-mini.tracked { border-color: rgba(77, 227, 240, .45); border-left-color: var(--mc-cat, var(--akp)); }
+#home-missions .card.mh-hero { border-color: var(--mh-e); }
+#home-missions .card.mh-hero.tracked { border-color: rgba(77, 227, 240, .55); }
+#home-missions .mh-pin-btn { min-height: 0; height: auto; line-height: 1.3; width: auto; }
+/* v162b: the category strip is painted inside the card (background), so it follows the rounded border */
+#home-missions .card.mh-hero::before { content: none; }
+#home-missions .card.mh-hero {
+  background:
+    linear-gradient(var(--mc-cat, var(--akp)), var(--mc-cat, var(--akp))) top / 100% 4px no-repeat,
+    radial-gradient(130% 100% at 0 0, var(--mh-g), transparent 65%),
+    var(--panel);
+}
+/* v162c: "Change mission" stands out (cyan, with the number of missions taken) */
+#home-missions .mh-pin-btn {
+  gap: 6px; padding: 4px 6px 4px 11px; border: 1px solid rgba(77, 227, 240, .65); border-radius: 999px;
+  background: rgba(77, 227, 240, .14); color: var(--akp); font-weight: 700; font-size: .8rem;
+  box-shadow: 0 0 0 0 rgba(77, 227, 240, .45); animation: mh-pin-glow 1.6s ease-out 2;
+}
+#home-missions .mh-pin-btn:hover, #home-missions .mh-pin-btn[aria-expanded="true"] { background: var(--akp); color: #07101c; border-color: var(--akp); }
+#home-missions .mh-pin-btn:focus-visible { outline: 2px solid var(--akp); outline-offset: 2px; }
+#home-missions .mh-pin-n { display: inline-grid; place-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--akp); color: #07101c; font-size: .72rem; font-weight: 800; }
+#home-missions .mh-pin-btn:hover .mh-pin-n, #home-missions .mh-pin-btn[aria-expanded="true"] .mh-pin-n { background: #07101c; color: var(--akp); }
+@keyframes mh-pin-glow { 0% { box-shadow: 0 0 0 0 rgba(77, 227, 240, .5); } 100% { box-shadow: 0 0 0 8px rgba(77, 227, 240, 0); } }
+@media (prefers-reduced-motion: reduce) { #home-missions .mh-pin-btn { animation: none; } }
+
+/* ======================================================================
+   Holo style (v143): glass buttons and switches with glow, cyan focus, softer page gradient.
+   Only active while <html> has the class "holo-on" (footer switch "Holo style", holo-toggle.js).
+   Without the class the page keeps its normal look. :where() keeps the weight of each rule as low as the
+   rule it replaces, so buttons with their own style (menus, cards, chips) keep it.
+   Colors are RGB triplets so every state only changes the alpha.
+     --holo-cyan  "Change mission", secondary buttons, focus, switch off
+     --holo-blue  primary actions (Deliver, Save, Submit...), active pill, switch on
+     --holo-red   danger buttons
+   ====================================================================== */
+:root {
+  --holo-cyan: 95, 224, 238;
+  --holo-blue: 150, 200, 255;
+  --holo-red: 255, 120, 140;
+}
+/* Softer page gradient */
+:where(.holo-on) .backdrop::after {
+  background:
+    radial-gradient(120% 90% at 75% -10%, rgba(36, 82, 127, .42) 0, rgba(36, 82, 127, .16) 45%, transparent 80%),
+    linear-gradient(170deg, rgba(14, 26, 42, .58) 0%, rgba(11, 20, 33, .76) 50%, rgba(8, 13, 22, .9) 100%);
+}
+:where(.holo-on) .backdrop[data-tint="account"] .bg-tint[data-k="account"],
+:where(.holo-on) .backdrop[data-tint="shop"] .bg-tint[data-k="shop"],
+:where(.holo-on) .backdrop[data-tint="vault"] .bg-tint[data-k="vault"],
+:where(.holo-on) .backdrop[data-tint="missions"] .bg-tint[data-k="missions"],
+:where(.holo-on) .backdrop[data-tint="admin"] .bg-tint[data-k="admin"] { opacity: .65; }
+
+/* Secondary buttons: a light cyan glass */
+:where(.holo-on) button:where(:not(.pills button, .brand, .user-box, #bell, .m-open, .mh-pin-list button, .notification, #brand-menu button,
+  .vitem-pick, .an2-side-item, .an2-toggle, .ml3-head, .mi-inf, .trade-link, .mtag, .lp-btn, #detail-close, .primary, .danger,
+  .discord, .stat, .mh-pin-btn, .tstep button, .tline .rm, [role="menuitem"], [role="tab"], [role="option"])) {
+  --hc: var(--holo-cyan);
+  color: #dff7fb;
+  border: 1px solid rgba(var(--hc), .32);
+  background: linear-gradient(180deg, rgba(var(--hc), .10), rgba(var(--hc), .04) 55%, rgba(var(--hc), .08));
+  box-shadow: 0 0 6px rgba(var(--hc), .16), inset 0 0 8px rgba(var(--hc), .10), inset 0 1px 0 rgba(255, 255, 255, .10);
+  backdrop-filter: blur(4px);
+  transition: box-shadow .2s, border-color .2s, background .2s, color .2s;
+}
+:where(.holo-on) button:where(:not(.pills button, .brand, .user-box, #bell, .m-open, .mh-pin-list button, .notification, #brand-menu button,
+  .vitem-pick, .an2-side-item, .an2-toggle, .ml3-head, .mi-inf, .trade-link, .mtag, .lp-btn, #detail-close, .primary, .danger,
+  .discord, .stat, .mh-pin-btn, .tstep button, .tline .rm, [role="menuitem"], [role="tab"], [role="option"])):hover:not(:disabled) {
+  color: rgb(var(--hc));
+  border-color: rgba(var(--hc), .6);
+  box-shadow: 0 0 10px rgba(var(--hc), .35), 0 0 22px rgba(var(--hc), .12), inset 0 0 12px rgba(var(--hc), .2);
+}
+/* Primary actions and the active pill: light blue glass (Deliver, Save, Submit to Org...) */
+:where(.holo-on) button.primary, :where(.holo-on) .btn.primary, :where(.holo-on) button.danger,
+:where(.holo-on) .pills button[aria-current="page"], :where(.holo-on) .pills button[aria-pressed="true"],
+:where(.holo-on) #home-missions .mh-pin-btn {
+  --hc: var(--holo-blue);
+  color: rgb(var(--hc));
+  font-weight: 700;
+  border: 1px solid rgba(var(--hc), .75);
+  background: linear-gradient(180deg, rgba(var(--hc), .24) 0%, rgba(var(--hc), .09) 55%, rgba(var(--hc), .16) 100%);
+  box-shadow: 0 0 10px rgba(var(--hc), .42), 0 0 24px rgba(var(--hc), .16),
+    inset 0 0 12px rgba(var(--hc), .24), inset 0 1px 0 rgba(255, 255, 255, .24);
+  text-shadow: 0 0 6px rgba(var(--hc), .7);
+  backdrop-filter: blur(4px);
+  transition: box-shadow .2s, background .2s, border-color .2s;
+}
+:where(.holo-on) button.danger { --hc: var(--holo-red); }
+:where(.holo-on) #home-missions .mh-pin-btn { --hc: var(--holo-cyan); animation: none; }
+:where(.holo-on) #home-missions .mh-pin-btn .mh-pin-n,
+:where(.holo-on) #home-missions .mh-pin-btn:hover .mh-pin-n,
+:where(.holo-on) #home-missions .mh-pin-btn[aria-expanded="true"] .mh-pin-n {
+  background: rgb(var(--holo-cyan)); color: #05202a; text-shadow: none; box-shadow: 0 0 8px rgba(var(--holo-cyan), .8);
+}
+:where(.holo-on) button.primary:hover:not(:disabled), :where(.holo-on) .btn.primary:hover, :where(.holo-on) button.danger:hover:not(:disabled),
+:where(.holo-on) #home-missions .mh-pin-btn:hover, :where(.holo-on) #home-missions .mh-pin-btn[aria-expanded="true"] {
+  color: rgb(var(--hc));
+  border-color: rgba(var(--hc), .95);
+  background: linear-gradient(180deg, rgba(var(--hc), .34) 0%, rgba(var(--hc), .13) 55%, rgba(var(--hc), .22) 100%);
+  box-shadow: 0 0 14px rgba(var(--hc), .65), 0 0 34px rgba(var(--hc), .26),
+    inset 0 0 16px rgba(var(--hc), .34), inset 0 1px 0 rgba(255, 255, 255, .32);
+}
+:where(.holo-on) .pills button[aria-current="page"], :where(.holo-on) .pills button[aria-pressed="true"] {
+  box-shadow: 0 0 8px rgba(var(--hc), .35), inset 0 0 10px rgba(var(--hc), .2);
+}
+/* Disabled: dimmed, no glow */
+:where(.holo-on) button:disabled { opacity: .42; box-shadow: none; text-shadow: none; filter: saturate(.4); }
+/* Focus: a thin cyan line with a soft halo */
+:where(.holo-on) :focus-visible { outline: 1px solid rgb(var(--holo-cyan)); outline-offset: 2px; }
+:where(.holo-on) button:focus-visible, :where(.holo-on) .btn:focus-visible {
+  outline: 1px solid rgba(var(--holo-cyan), .95); outline-offset: 2px;
+  box-shadow: 0 0 0 3px rgba(var(--holo-cyan), .10), 0 0 8px rgba(var(--holo-cyan), .35);
+}
+
+/* Switches (Wallet options, Holo style): the same glass. Off = dim cyan, On = light blue with glow */
+:where(.holo-on) .wb-track {
+  width: 42px; height: 22px;
+  border: 1px solid rgba(var(--holo-cyan), .30);
+  background: linear-gradient(180deg, rgba(var(--holo-cyan), .08), rgba(var(--holo-cyan), .03) 55%, rgba(var(--holo-cyan), .06));
+  box-shadow: inset 0 0 8px rgba(var(--holo-cyan), .10), inset 0 1px 0 rgba(255, 255, 255, .08);
+  transition: background .2s, border-color .2s, box-shadow .2s;
+}
+:where(.holo-on) .wb-track::after {
+  top: 3px; left: 3px; width: 14px; height: 14px;
+  background: rgba(var(--holo-cyan), .35);
+  box-shadow: 0 0 0 1px rgba(var(--holo-cyan), .45);
+  transition: transform .2s, background .2s, box-shadow .2s;
+}
+:where(.holo-on) .wb-switch:hover > input:not(:disabled) + .wb-track {
+  border-color: rgba(var(--holo-cyan), .55);
+  box-shadow: 0 0 8px rgba(var(--holo-cyan), .25), inset 0 0 10px rgba(var(--holo-cyan), .16);
+}
+:where(.holo-on) .wb-switch > input:checked + .wb-track {
+  border-color: rgba(var(--holo-blue), .8);
+  background: linear-gradient(180deg, rgba(var(--holo-blue), .30), rgba(var(--holo-blue), .12) 55%, rgba(var(--holo-blue), .20));
+  box-shadow: 0 0 10px rgba(var(--holo-blue), .45), 0 0 22px rgba(var(--holo-blue), .16),
+    inset 0 0 10px rgba(var(--holo-blue), .28), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+:where(.holo-on) .wb-switch > input:checked + .wb-track::after {
+  transform: translateX(20px);
+  background: #eaf4ff;
+  box-shadow: 0 0 6px rgba(var(--holo-blue), .95), 0 0 14px rgba(var(--holo-blue), .6);
+}
+:where(.holo-on) .wb-switch > input:focus-visible + .wb-track {
+  outline: 1px solid rgba(var(--holo-cyan), .95); outline-offset: 2px;
+  box-shadow: 0 0 0 3px rgba(var(--holo-cyan), .10), 0 0 8px rgba(var(--holo-cyan), .35);
+}
+:where(.holo-on) .wb-switch > input:disabled + .wb-track { opacity: .42; box-shadow: none; filter: saturate(.4); }
+:where(.holo-on) .wb-switch > input:checked ~ .wb-state { color: rgb(var(--holo-blue)); text-shadow: 0 0 6px rgba(var(--holo-blue), .6); }
+
+/* Footer: the "Holo style" switch next to "Pause background" (visible with both styles) */
+footer .holo-switch { margin: 0 14px 0 0; font-size: .85rem; vertical-align: middle; }
+@media (prefers-reduced-motion: reduce) {
+  :where(.holo-on) button, :where(.holo-on) .btn, :where(.holo-on) .wb-track, :where(.holo-on) .wb-track::after { transition: none; }
+}
+
+/* Holo v144: keep quantity steppers as a single, seamless control. */
+.holo-on .tstep {
+  border-color: rgba(95,224,238,.42);
+  background: linear-gradient(180deg,rgba(95,224,238,.10),rgba(95,224,238,.035) 60%,rgba(95,224,238,.08));
+  box-shadow: 0 0 8px rgba(95,224,238,.16), inset 0 0 8px rgba(95,224,238,.09);
+}
+.holo-on .tstep button {
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  text-shadow: none; backdrop-filter: none; padding: 0;
+}
+.holo-on .tstep button:hover:not(:disabled) {
+  border: 0; background: rgba(95,224,238,.12); box-shadow: none;
+}
+.holo-on .tstep input {
+  border-top: 0; border-bottom: 0;
+  border-left: 1px solid rgba(95,224,238,.22);
+  border-right: 1px solid rgba(95,224,238,.22);
+  background: transparent; box-shadow: none;
+}
+.holo-on .tstep:focus-within {
+  outline: 1px solid rgba(95,224,238,.95); outline-offset: 2px;
+  box-shadow: 0 0 8px rgba(95,224,238,.28);
+}
+.holo-on .tstep button:focus-visible, .holo-on .tstep input:focus-visible {
+  outline: none; box-shadow: none;
+}
+.holo-on .tline .rm {
+  border: 1px solid rgba(95,224,238,.42);
+  background: rgba(95,224,238,.055);
+  box-shadow: 0 0 7px rgba(95,224,238,.16);
+  backdrop-filter: none;
+}
+.holo-on .tline .rm:hover:not(:disabled) {
+  background: rgba(95,224,238,.14); box-shadow: 0 0 10px rgba(95,224,238,.3);
+}
+
+/* Mobile layout refinements v145: scoped to narrow screens only. */
+@media (max-width: 640px) {
+  #missions-dialog, #trade-dialog { max-width: calc(100vw - 12px); }
+  #missions-dialog .mission-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #missions-dialog .mission-bar > * { min-width: 0; max-width: 100%; }
+  #missions-dialog .mission-bar button { white-space: nowrap; }
+  #missions-dialog .mq-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+  #missions-dialog .mq-slots { min-width: 0; flex-wrap: wrap; }
+  #missions-list .mission-card2 { min-width: 0; max-width: 100%; }
+  #missions-list .mission-card2 .m-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+  #missions-list .mission-card2 .m-actions > button { min-width: 0; flex: 1 1 125px; }
+  #missions-list .mission-card2 .m-actions .marks { min-width: 0; }
+  #home-missions .mission-tiles { grid-template-columns: minmax(0,1fr); }
+  #home-missions .mh-wrap, #home-missions .mh-minis { min-width: 0; }
+  #home-missions .mh-pin-btn { max-width: 100%; white-space: normal; }
+  .trade-grid, .trade-order, .trade-cat, .trade-items, .tline { min-width: 0; }
+  .tline { gap: 8px; }
+  .tline .tstep { max-width: 100%; }
+  .tline .rm { flex: none; }
+  .notification-actions { gap: 8px; }
+  .notification-actions button { flex: 1 1 auto; }
+  footer .holo-switch { display: inline-flex; align-items: center; gap: 6px; margin: 6px 10px 6px 0; }
+}
+@media (max-width: 390px) {
+  #missions-dialog .mission-bar { gap: 6px; }
+  #missions-list .mission-card2 .m-actions > button { flex-basis: 100%; }
+  .tstep button { width: 36px; }
+  .tstep input { width: 54px; }
+}
+/* v146: Change mission dropdown stays inside the phone viewport. */
+@media (max-width: 640px) {
+  #home-missions .mh-pin { position: static; }
+  #home-missions .mh-hero { position: relative; }
+  #home-missions .mh-pin-list {
+    left: 8px; right: 8px; top: auto;
+    width: auto; max-width: none;
+    margin-top: 6px;
+    max-height: min(55dvh, 360px); overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
